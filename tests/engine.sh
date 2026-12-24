@@ -6,6 +6,9 @@ set -uo pipefail
 E=/plugin/usr/local/emhttp/plugins/thunderbolt-bridge/scripts/thunderbolt-bridge
 export TBB_CFG_DIR=/tmp/tbb/cfg TBB_RUN_DIR=/tmp/tbb/run TBB_LOG=/tmp/tbb/log TBB_RULE=/tmp/tbb/90-thunderbolt-bridge.rules
 export TBB_NOTIFY=/tmp/notify   # stands in for Unraid's notify: records what it was asked to send
+export TBB_MODPROBE=/tmp/tbb/modprobe.d/thunderbolt_net.conf
+export TBB_EXTRA=/tmp/tbb/network-extra.cfg TBB_UPDATE_SERVICES=/tmp/update_services
+printf '#!/bin/bash\necho called >> /tmp/tbb/updated\n' > /tmp/update_services; chmod 755 /tmp/update_services
 cat > /tmp/notify <<'N'
 #!/bin/bash
 printf '%s\n' "$*" >> /tmp/notified
@@ -24,7 +27,15 @@ link_cfg() {   # link_cfg IFACE KEY=VALUE...
   mkdir -p "$L"; : > "$L/$1.cfg"; local ifc=$1; shift
   for kv in "$@"; do printf '%s="%s"\n' "${kv%%=*}" "${kv#*=}" >> "$L/$ifc.cfg"; done
 }
-reset() { rm -rf /tmp/tbb /tmp/notified; for i in thunderbolt0 thunderbolt1 br-tb0 br-tb1 br-x eth9 vm0; do ip link del "$i" 2>/dev/null; done; }
+reset() {
+  pkill -x dnsmasq; pkill -x dhcpcd; sleep 0.3
+  rm -rf /tmp/tbb /tmp/notified; for i in thunderbolt0 thunderbolt1 br-tb0 br-tb1 br-x eth9 vm0 vpeer; do ip link del "$i" 2>/dev/null; done
+}
+peer() {   # peer: the machine at the other end, as a veth pair: vbr in br-tb0, vpeer outside it
+  ip link add vpeer type veth peer name vbr; ip link set vbr master br-tb0; ip link set vbr up; ip link set vpeer up
+}
+dst() { sed -n "s/^$2=\"\(.*\)\"$/\1/p" "$TBB_RUN_DIR/dhcp-$1.state" 2>/dev/null; }   # dst BRIDGE KEY: DHCP state
+wait_for() { local n; for n in $(seq "$1"); do "${@:2}" && return 0; sleep 1; done; return 1; }
 tb() { ip link add "$1" type dummy; }   # what thunderbolt-net does when a link comes up: a new, down interface
 
 echo "1. a link with an address on the Thunderbolt interface (what the other plugin left behind)"
@@ -154,7 +165,129 @@ printf 'NOTIFY="no"\n' > "$TBB_CFG_DIR/thunderbolt-bridge.cfg"; rm -f /tmp/notif
 link_cfg thunderbolt0 NAME=peer BRIDGE=br-none CREATE=no; "$E" apply thunderbolt0
 check "never: not even errors" test ! -e /tmp/notified
 
-echo "16. remove-udev"
+echo "16. Unraid services listen on the bridge (Interface Extra)"
+reset; tb thunderbolt0
+X=$TBB_EXTRA
+inc() { sed -n 's/^include_interfaces="\(.*\)"$/\1/p' "$X"; }
+calls() { wc -l < /tmp/tbb/updated 2>/dev/null || echo 0; }
+mkdir -p /tmp/tbb; printf 'include_interfaces="tailscale1"\nexclude_interfaces="eth1"\n' > "$X"
+link_cfg thunderbolt0 NAME=peer
+check "apply succeeds" "$E" apply thunderbolt0
+check "the bridge is added (listen is the default)" test "$(inc)" = "tailscale1 br-tb0"
+check "the exclude list is untouched" grep -qx 'exclude_interfaces="eth1"' "$X"
+check "recorded as added by the plugin" test "$(cat "$TBB_CFG_DIR/listen.added")" = br-tb0
+check "Unraid asked to reload its services" test "$(calls)" -eq 1
+check "logged" grep -q "Unraid services now also listen on br-tb0" "$TBB_LOG"
+"$E" apply thunderbolt0
+check "no change, no reload" test "$(calls)" -eq 1
+link_cfg thunderbolt0 NAME=peer LISTEN=no
+"$E" apply thunderbolt0
+check "listen off: taken out again" test "$(inc)" = tailscale1
+check "no longer recorded" test ! -e "$TBB_CFG_DIR/listen.added"
+check "reloaded again" test "$(calls)" -eq 2
+printf 'include_interfaces="br-tb0 tailscale1"\nexclude_interfaces=""\n' > "$X"
+link_cfg thunderbolt0 NAME=peer LISTEN=yes; "$E" apply thunderbolt0
+check "added by hand: left as it is" test "$(inc)" = "br-tb0 tailscale1"
+check "and not recorded as the plugin's" test ! -e "$TBB_CFG_DIR/listen.added"
+link_cfg thunderbolt0 NAME=peer LISTEN=no; "$E" apply thunderbolt0
+check "added by hand: never taken out" test "$(inc)" = "br-tb0 tailscale1"
+rm -f "$X"; link_cfg thunderbolt0 NAME=peer LISTEN=yes; "$E" apply thunderbolt0
+check "no file yet: created" test "$(inc)" = br-tb0
+check "with an empty exclude list" grep -qx 'exclude_interfaces=""' "$X"
+check "cleanup takes back what the plugin added" sh -c "'$E' cleanup && [ -z \"\$(sed -n 's/^include_interfaces=\"\\(.*\\)\"\$/\\1/p' '$X')\" ]"
+"$E" sync
+check "sync adds it back" test "$(inc)" = br-tb0
+rm -f "$L/thunderbolt0.cfg"; "$E" sync
+check "the link deleted: sync takes it out" test "$(inc)" = ""
+link_cfg thunderbolt0 NAME=peer MTU=70000; "$E" sync
+check "a link with bad settings is not added" test "$(inc)" = ""
+
+echo "17. DHCP server: the other end gets an address, and nothing else"
+reset; tb thunderbolt0
+link_cfg thunderbolt0 NAME=peer ADDRESS=10.255.0.1/24 DHCP=server LISTEN=no
+check "apply succeeds" "$E" apply thunderbolt0
+check "dnsmasq runs" pgrep -x dnsmasq
+check "the whole network but the bridge's own address" test "$(dst br-tb0 SPEC)" = "10.255.0.2 10.255.0.254 255.255.255.0"
+check "logged" grep -q "DHCP server on br-tb0: hands out 10.255.0.2 to 10.255.0.254" "$TBB_LOG"
+check "no DNS server" sh -c '! ss -lnu | grep -q ":53 "'
+peer
+out=$(timeout 40 dhcpcd -4 -T -f /dev/null vpeer 2>/dev/null)
+check "the other end is offered an address from the pool" grep -q "new_ip_address='10.255.0." <<< "$out"
+check "with the bridge's mask" grep -q "new_subnet_mask='255.255.255.0'" <<< "$out"
+check "no default route offered" bash -c '! grep -q new_routers <<< "$1"' _ "$out"
+check "no DNS server offered" bash -c '! grep -q new_domain_name_servers <<< "$1"' _ "$out"
+pid=$(pgrep -x dnsmasq)
+"$E" apply thunderbolt0
+check "applied again: the same server keeps running" test "$(pgrep -x dnsmasq)" = "$pid"
+link_cfg thunderbolt0 NAME=peer ADDRESS=10.255.0.1/24 DHCP=server LISTEN=no DHCP_START=10.255.0.50 DHCP_END=10.255.0.60
+"$E" apply thunderbolt0
+check "a new pool: started again with it" test "$(dst br-tb0 SPEC)" = "10.255.0.50 10.255.0.60 255.255.255.0"
+check "a new process" sh -c '[ -n "$(pgrep -x dnsmasq)" ] && [ "$(pgrep -x dnsmasq)" != "$1" ]' _ "$pid"
+check "only one" test "$(pgrep -cx dnsmasq)" -eq 1
+pkill -x dnsmasq; sleep 0.5; "$E" apply thunderbolt0
+check "it had stopped: started again" pgrep -x dnsmasq
+check "and that is logged" grep -q "the DHCP server on br-tb0 had stopped; starting it again" "$TBB_LOG"
+tb thunderbolt1; link_cfg thunderbolt1 NAME=two ADDRESS=10.255.0.1/24 DHCP=server LISTEN=no
+"$E" apply
+check "a second link on the same bridge can't use DHCP too" grep -q "thunderbolt1: only one link on a bridge can use DHCP, and thunderbolt0 already does on br-tb0" "$TBB_LOG"
+check "still one server" test "$(pgrep -cx dnsmasq)" -eq 1
+rm -f "$L/thunderbolt1.cfg"
+link_cfg thunderbolt0 NAME=peer ENABLED=no ADDRESS=10.255.0.1/24 DHCP=server LISTEN=no; "$E" apply thunderbolt0
+check "the link paused: the server stops" sh -c '! pgrep -x dnsmasq'
+check "its state goes" test ! -e "$TBB_RUN_DIR/dhcp-br-tb0.state"
+link_cfg thunderbolt0 NAME=peer ADDRESS=10.255.0.1/24 DHCP=server LISTEN=no; "$E" apply thunderbolt0
+check "enabled again: it starts" pgrep -x dnsmasq
+link_cfg thunderbolt0 NAME=peer ADDRESS=10.255.0.1/24 DHCP=server LISTEN=no DHCP_START=10.255.0.1 DHCP_END=10.255.0.9
+check "a pool with the bridge's own address is refused" sh -c '! "$1" apply thunderbolt0' _ "$E"
+check "and the server stops: no link asks for it" sh -c '! pgrep -x dnsmasq'
+link_cfg thunderbolt0 NAME=peer ADDRESS=10.255.0.1/24 DHCP=server LISTEN=no; "$E" apply thunderbolt0
+"$E" cleanup
+check "cleanup stops it" sh -c '! pgrep -x dnsmasq'
+
+echo "18. DHCP client: this server gets its address from the other end, and nothing else"
+reset; tb thunderbolt0
+link_cfg thunderbolt0 NAME=peer ADDRESS=10.255.0.1/24 DHCP=off
+"$E" apply thunderbolt0
+peer; ip addr add 10.77.0.1/24 dev vpeer
+# The other end's server offers a default route and DNS too: the client must not take them.
+dnsmasq --conf-file=/dev/null --port=0 --interface=vpeer --bind-dynamic --dhcp-range=10.77.0.50,10.77.0.60,12h \
+  --dhcp-option=3,10.77.0.1 --dhcp-option=6,1.1.1.1 --dhcp-leasefile=/tmp/peer.leases --pid-file=/tmp/peer.pid
+cp /etc/resolv.conf /tmp/resolv.before; routes=$(ip route | grep -c default)
+link_cfg thunderbolt0 NAME=peer ADDRESS= DHCP=client
+check "apply succeeds" "$E" apply thunderbolt0
+check "the address set by hand before is gone" sh -c '! ip -4 -o addr show dev br-tb0 | grep -q 10.255.0.1/'
+check "dhcpcd runs" pgrep -x dhcpcd
+check "the bridge gets an address from the other end" wait_for 30 sh -c 'ip -4 -o addr show dev br-tb0 | grep -q "10.77.0.5[0-9]/24"'
+check "no default route taken" test "$(ip route | grep -c default)" = "$routes"
+check "resolv.conf untouched" cmp -s /etc/resolv.conf /tmp/resolv.before
+check "logged" wait_for 5 grep -q "br-tb0 got 10.77.0.5[0-9]/24 from the other end (DHCP)" "$TBB_LOG"
+check "Unraid's services reloaded: they listen on the bridge" test "$(calls)" -ge 2
+n=$(calls); "$E" apply thunderbolt0
+check "applied again: the same client" test "$(pgrep -cx dhcpcd)" -ge 1
+check "no reload without a new address" test "$(calls)" -eq "$n"
+link_cfg thunderbolt0 NAME=peer ADDRESS= DHCP=off; "$E" apply thunderbolt0
+check "DHCP off: the client stops" wait_for 5 sh -c '! pgrep -x dhcpcd'
+check "and gives the address back" sh -c '! ip -4 -o addr show dev br-tb0 | grep -q 10.77.0.'
+kill "$(cat /tmp/peer.pid)" 2>/dev/null
+
+echo "19. flow control: the driver's boot-time option"
+reset; M=$TBB_MODPROBE; G=$TBB_CFG_DIR/thunderbolt-bridge.cfg; mkdir -p "$TBB_CFG_DIR"
+"$E" flow-sync
+check "leave (the default): no file written" test ! -e "$M"
+echo 'FLOW_CONTROL="off"' > "$G"; "$E" flow-sync
+check "off: e2e=0" test "$(grep -v '^#' "$M")" = "options thunderbolt_net e2e=0"
+check "logged" grep -q "flow control will be off from the next boot" "$TBB_LOG"
+n=$(grep -c "flow control will be" "$TBB_LOG"); "$E" flow-sync
+check "no change: not written again" test "$(grep -c "flow control will be" "$TBB_LOG")" -eq "$n"
+printf '# mine\noptions thunderbolt_net e2e=1 foo=2\noptions thunderbolt_net e2e=1\noptions other x=1\n' > "$M"
+echo 'FLOW_CONTROL="on"' > "$G"; "$E" flow-sync
+check "other options and lines kept, e2e only once" test "$(grep -v '^# thunderbolt-bridge' "$M")" = "$(printf '# mine\noptions thunderbolt_net foo=2\noptions other x=1\noptions thunderbolt_net e2e=1')"
+echo 'FLOW_CONTROL="leave"' > "$G"; cp "$M" /tmp/tbb/m.before; "$E" flow-sync
+check "leave: the file is left as it is" cmp -s "$M" /tmp/tbb/m.before
+echo 'FLOW_CONTROL="sometimes"' > "$G"; "$E" flow-sync
+check "a bad value: the default (leave) is used" cmp -s "$M" /tmp/tbb/m.before
+
+echo "20. remove-udev"
 check "rule removed" sh -c "'$E' remove-udev; [ ! -e '$TBB_RULE' ]"
 
 reset

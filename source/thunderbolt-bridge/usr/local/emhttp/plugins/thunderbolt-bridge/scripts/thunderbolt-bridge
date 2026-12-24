@@ -12,6 +12,9 @@
 #   thunderbolt-bridge boot                install the udev rule and apply every enabled link (run by the .plg)
 #   thunderbolt-bridge remove-udev         remove the udev rule (run when the plugin is removed)
 #   thunderbolt-bridge check INTERFACE     check a link's saved settings; prints what is wrong
+#   thunderbolt-bridge sync                bring Interface Extra and the DHCP servers and clients in line with the links
+#   thunderbolt-bridge cleanup             take back what the plugin set up outside the links (run on removal)
+#   thunderbolt-bridge flow-sync           write the flow control setting into the driver's boot-time options
 #
 # Settings: one file per link, /boot/config/plugins/thunderbolt-bridge/links/<interface>.cfg, and the plugin's own
 # settings in thunderbolt-bridge.cfg (the defaults new links start from, the log, notifications). KEY="value" lines,
@@ -28,30 +31,42 @@ RULE=${TBB_RULE:-/etc/udev/rules.d/90-thunderbolt-bridge.rules}
 SELF=/usr/local/emhttp/plugins/$PLUGIN/scripts/$PLUGIN
 CFG_FILE=$CFG_DIR/$PLUGIN.cfg
 NOTIFY_CMD=${TBB_NOTIFY:-/usr/local/emhttp/webGui/scripts/notify}
+# Settings, Network Settings, Interface Extra: the interfaces Unraid's services (web GUI, SMB, NFS, SSH...) listen on.
+EXTRA=${TBB_EXTRA:-/boot/config/network-extra.cfg}
+UPDATE_SERVICES=${TBB_UPDATE_SERVICES:-/usr/local/emhttp/webGui/scripts/update_services}
+LISTEN_FILE=$CFG_DIR/listen.added   # the bridges this plugin added there, one per line: only these are ever taken out
+ME=$(readlink -f "$0")
+# The Thunderbolt network driver's options at boot: Unraid copies /boot/config/modprobe.d to /etc/modprobe.d.
+MODPROBE=${TBB_MODPROBE:-/boot/config/modprobe.d/thunderbolt_net.conf}
 
 # The plugin's own settings. The defaults here and in include/common.php must match (tests/parity.sh).
-GKEYS=(DEF_BRIDGE DEF_CREATE DEF_ADDRESS DEF_FLUSH DEF_TSO DEF_MTU LOG_LINES NOTIFY)
+GKEYS=(DEF_BRIDGE DEF_CREATE DEF_ADDRESS DEF_FLUSH DEF_TSO DEF_MTU DEF_LISTEN DEF_DHCP LOG_LINES NOTIFY FLOW_CONTROL)
 declare -A GDEF=([DEF_BRIDGE]=br-tb0 [DEF_CREATE]=yes [DEF_ADDRESS]=10.255.0.1/24 [DEF_FLUSH]=yes [DEF_TSO]=off
-                 [DEF_MTU]='' [LOG_LINES]=1000 [NOTIFY]=errors)
+                 [DEF_MTU]='' [DEF_LISTEN]=yes [DEF_DHCP]=off [LOG_LINES]=1000 [NOTIFY]=errors [FLOW_CONTROL]=leave)
 # One link. Keys a link file leaves out come from the DEF_* settings above.
-KEYS=(NAME ENABLED BRIDGE CREATE ADDRESS FLUSH TSO MTU)
-declare -A DEF=([NAME]='' [ENABLED]=yes [BRIDGE]='' [CREATE]='' [ADDRESS]='' [FLUSH]='' [TSO]='' [MTU]='')
+KEYS=(NAME ENABLED BRIDGE CREATE ADDRESS FLUSH TSO MTU LISTEN DHCP DHCP_START DHCP_END)
+declare -A DEF=([NAME]='' [ENABLED]=yes [BRIDGE]='' [CREATE]='' [ADDRESS]='' [FLUSH]='' [TSO]='' [MTU]='' [LISTEN]=''
+                [DHCP]='' [DHCP_START]='' [DHCP_END]='')
 
 # ---------------------------------------------------------------- validators (same as include/common.php)
 RE_IF='^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$'
 RE_OCTET='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
 RE_ADDR="^($RE_OCTET\\.){3}$RE_OCTET/([0-9]|[12][0-9]|3[0-2])\$"
+RE_IP="^($RE_OCTET\\.){3}$RE_OCTET\$"
 RE_BADNAME='[[:cntrl:]"\`$]'
 MTU_MIN=576 MTU_MAX=65522   # thunderbolt-net's largest MTU
 
 valid_if() { [[ $1 =~ $RE_IF ]]; }
 valid_addr() { [[ -z $1 || $1 =~ $RE_ADDR ]]; }
+valid_ip() { [[ -z $1 || $1 =~ $RE_IP ]]; }   # an address without a prefix, or empty
+valid_dhcp() { [[ $1 == off || $1 == server || $1 == client ]]; }
 valid_name() { [[ ${#1} -le 80 && ! $1 =~ $RE_BADNAME && $1 == "${1#[[:space:]]}" && $1 == "${1%[[:space:]]}" ]]; }
 valid_mtu() { [[ -z $1 ]] || { [[ $1 =~ ^[0-9]{1,5}$ ]] && ((10#$1 >= MTU_MIN && 10#$1 <= MTU_MAX)); }; }
 LOG_MIN=100 LOG_MAX=100000
 valid_lines() { [[ $1 =~ ^[0-9]{1,6}$ ]] && ((10#$1 >= LOG_MIN && 10#$1 <= LOG_MAX)); }
 yesno() { [[ $1 == yes || $1 == no ]]; }
 valid_tso() { [[ $1 == off || $1 == on || $1 == leave ]]; }
+valid_flow() { [[ $1 == on || $1 == off || $1 == leave ]]; }
 valid_notify() { [[ $1 == no || $1 == errors || $1 == all ]]; }
 
 # Prints what is wrong with the loaded plugin settings (G). Same wording as settings_problem() in PHP.
@@ -62,8 +77,11 @@ gproblem() {
   yesno "${G[DEF_FLUSH]}" || { echo 'Invalid default remove addresses value'; return; }
   valid_tso "${G[DEF_TSO]}" || { echo 'Invalid default TSO value'; return; }
   valid_mtu "${G[DEF_MTU]}" || { echo "Invalid default MTU '${G[DEF_MTU]}': leave it empty, or use $MTU_MIN to $MTU_MAX"; return; }
+  yesno "${G[DEF_LISTEN]}" || { echo 'Invalid default Unraid services value'; return; }
+  valid_dhcp "${G[DEF_DHCP]}" || { echo 'Invalid default DHCP value'; return; }
   valid_lines "${G[LOG_LINES]}" || { echo "Invalid log length '${G[LOG_LINES]}': use $LOG_MIN to $LOG_MAX lines"; return; }
   valid_notify "${G[NOTIFY]}" || { echo 'Invalid notifications value'; return; }
+  valid_flow "${G[FLOW_CONTROL]}" || { echo 'Invalid flow control value'; return; }
 }
 
 # Prints what is wrong with the loaded settings (C), nothing if they are fine. Same wording as link_problem() in PHP.
@@ -79,6 +97,53 @@ problem() {
   yesno "${C[FLUSH]}" || { echo 'Invalid remove addresses value'; return; }
   valid_tso "${C[TSO]}" || { echo 'Invalid TSO value'; return; }
   valid_mtu "${C[MTU]}" || { echo "Invalid MTU '${C[MTU]}': leave it empty, or use $MTU_MIN to $MTU_MAX"; return; }
+  yesno "${C[LISTEN]}" || { echo 'Invalid Unraid services value'; return; }
+  valid_dhcp "${C[DHCP]}" || { echo 'Invalid DHCP value'; return; }
+  valid_ip "${C[DHCP_START]}" || { echo "Invalid DHCP pool start '${C[DHCP_START]}': use an IPv4 address without a prefix, e.g. 10.255.0.2"; return; }
+  valid_ip "${C[DHCP_END]}" || { echo "Invalid DHCP pool end '${C[DHCP_END]}': use an IPv4 address without a prefix, e.g. 10.255.0.254"; return; }
+  dhcp_problem
+}
+
+# IPv4 sums for the DHCP pool. net_of ADDRESS/PREFIX sets NET_HOST, NET_MASK, NET_FIRST and NET_LAST (the first and
+# last addresses a machine can have) as numbers. Same as net_of() in PHP.
+ip2int() { local IFS=. a b c d; read -r a b c d <<< "$1"; echo $(( (a << 24) | (b << 16) | (c << 8) | d )); }
+int2ip() { echo "$(($1 >> 24 & 255)).$(($1 >> 16 & 255)).$(($1 >> 8 & 255)).$(($1 & 255))"; }
+net_of() {
+  local p=${1#*/} net
+  NET_HOST=$(ip2int "${1%/*}")
+  NET_MASK=$(( p == 0 ? 0 : (0xFFFFFFFF << (32 - p)) & 0xFFFFFFFF ))
+  net=$(( NET_HOST & NET_MASK ))
+  NET_FIRST=$((net + 1)) NET_LAST=$(( (net | (~NET_MASK & 0xFFFFFFFF)) - 1 ))
+}
+# What is wrong with the loaded link's DHCP settings. Same wording as dhcp_problem() in PHP.
+dhcp_problem() {
+  local s e p net
+  case ${C[DHCP]} in
+    client)
+      [ -z "${C[ADDRESS]}" ] || echo 'With the DHCP client, leave the bridge address empty: the address comes from the other end' ;;
+    server)
+      [ -n "${C[ADDRESS]}" ] || { echo 'A DHCP server needs a bridge address: it answers from that address'; return; }
+      p=${C[ADDRESS]#*/}
+      ((p <= 30)) || { echo 'A DHCP server needs room to hand out addresses: use a bridge address with a prefix of /30 or shorter'; return; }
+      [ -z "${C[DHCP_START]}" ] && [ -z "${C[DHCP_END]}" ] && return
+      [ -n "${C[DHCP_START]}" ] && [ -n "${C[DHCP_END]}" ] || { echo 'Set both ends of the DHCP pool, or leave both empty for the whole network'; return; }
+      net_of "${C[ADDRESS]}"
+      s=$(ip2int "${C[DHCP_START]}") e=$(ip2int "${C[DHCP_END]}") net="$(int2ip $((NET_FIRST - 1)))/$p"
+      ((s >= NET_FIRST && s <= NET_LAST)) || { echo "The DHCP pool start ${C[DHCP_START]} is not in the bridge's network $net"; return; }
+      ((e >= NET_FIRST && e <= NET_LAST)) || { echo "The DHCP pool end ${C[DHCP_END]} is not in the bridge's network $net"; return; }
+      ((s <= e)) || { echo 'The DHCP pool start must not come after its end'; return; }
+      ((NET_HOST < s || NET_HOST > e)) || echo "The DHCP pool must not include the bridge address ${C[ADDRESS]%/*}" ;;
+  esac
+}
+# The loaded link's DHCP pool as "START END MASK": the saved one, else every address of the bridge's network on the
+# larger side of the bridge's own (10.255.0.1/24: 10.255.0.2 to 10.255.0.254). Same as dhcp_pool() in PHP.
+pool_of() {
+  local s e
+  net_of "${C[ADDRESS]}"
+  if [ -n "${C[DHCP_START]}" ]; then s=$(ip2int "${C[DHCP_START]}") e=$(ip2int "${C[DHCP_END]}")
+  elif ((NET_HOST - NET_FIRST > NET_LAST - NET_HOST)); then s=$NET_FIRST e=$((NET_HOST - 1))
+  else s=$((NET_HOST + 1)) e=$NET_LAST; fi
+  echo "$(int2ip "$s") $(int2ip "$e") $(int2ip "$NET_MASK")"
 }
 
 # ---------------------------------------------------------------- config and state
@@ -111,7 +176,7 @@ read_conf() {   # read_conf FILE: fills C from the defaults (the DEF_* settings)
   local k
   for k in "${KEYS[@]}"; do C[$k]=${DEF[$k]}; done
   C[BRIDGE]=${G[DEF_BRIDGE]} C[CREATE]=${G[DEF_CREATE]} C[ADDRESS]=${G[DEF_ADDRESS]}
-  C[FLUSH]=${G[DEF_FLUSH]} C[TSO]=${G[DEF_TSO]} C[MTU]=${G[DEF_MTU]}
+  C[FLUSH]=${G[DEF_FLUSH]} C[TSO]=${G[DEF_TSO]} C[MTU]=${G[DEF_MTU]} C[LISTEN]=${G[DEF_LISTEN]} C[DHCP]=${G[DEF_DHCP]}
   parse_conf "$1" C
 }
 
@@ -185,9 +250,10 @@ apply_link() {
   fi
 
   # The address belongs to the bridge. When the settings name a new one, take off the one applied before. An empty
-  # address leaves the bridge's addresses alone, including one applied before.
+  # address leaves the bridge's addresses alone, including one applied before, except with the DHCP client: the
+  # address then comes from the other end, so the one set before goes.
   old_addr=$(state_get "$ifc" ADDRESS) old_br=$(state_get "$ifc" BRIDGE)
-  if [ -n "$old_addr" ] && [ -n "${C[ADDRESS]}" ] && { [ "$old_addr" != "${C[ADDRESS]}" ] || [ "$old_br" != "$br" ]; } && exists "${old_br:-$br}"; then
+  if [ -n "$old_addr" ] && { [ -n "${C[ADDRESS]}" ] || [ "${C[DHCP]}" = client ]; } && { [ "$old_addr" != "${C[ADDRESS]}" ] || [ "$old_br" != "$br" ]; } && exists "${old_br:-$br}"; then
     ip -4 addr del "$old_addr" dev "${old_br:-$br}" 2>/dev/null && log info "removed $old_addr from ${old_br:-$br}"
   fi
   if [ -n "${C[ADDRESS]}" ] && ! err=$(ip -4 addr replace "${C[ADDRESS]}" dev "$br" 2>&1); then
@@ -243,6 +309,213 @@ link_ids() {
   done
 }
 
+# ---------------------------------------------------------------- Unraid services (network-extra.cfg)
+# extra_get KEY: a variable of network-extra.cfg (include_interfaces, exclude_interfaces), words separated by spaces.
+extra_get() { [ -f "$EXTRA" ] && sed -n "s/^$1=\"\(.*\)\"[[:space:]]*\$/\1/p" "$EXTRA" | tail -1; }
+has_word() { [[ " $1 " == *" $2 "* ]]; }   # has_word LIST WORD
+
+# listen_sync [none]: every bridge of a valid link with LISTEN=yes goes into include_interfaces; a bridge this plugin
+# added there earlier and no link asks for any more comes out. Entries added by hand are never touched. With "none"
+# no link asks for anything: every bridge this plugin added comes out. Unraid reloads its services after a change.
+listen_sync() {
+  local want='' ours='' inc new_inc new_ours b i changed=0 line
+  if [ "${1:-}" != none ]; then
+    for i in $(link_ids); do
+      read_conf "$LINK_DIR/$i.cfg" || continue
+      [ -z "$(problem "$i")" ] && [ "${C[LISTEN]}" = yes ] && ! has_word "$want" "${C[BRIDGE]}" && want+=" ${C[BRIDGE]}"
+    done
+  fi
+  [ -f "$LISTEN_FILE" ] && while IFS= read -r line; do valid_if "$line" && ours+=" $line"; done < "$LISTEN_FILE"
+  inc=$(extra_get include_interfaces)
+  new_inc=$inc new_ours=''
+  for b in $want; do
+    if ! has_word "$new_inc" "$b"; then
+      new_inc="${new_inc:+$new_inc }$b"; changed=1; new_ours+=" $b"
+      log info "Unraid services now also listen on $b (Settings, Network Settings, Interface Extra)"
+    elif has_word "$ours" "$b"; then
+      new_ours+=" $b"
+    fi
+  done
+  for b in $ours; do
+    has_word "$want" "$b" && continue
+    if has_word "$new_inc" "$b"; then
+      new_inc=$(tr ' ' '\n' <<< "$new_inc" | grep -vxF -- "$b" | paste -sd' ' -); changed=1
+      log info "Unraid services no longer listen on $b: no link asks for it"
+    fi
+  done
+  if [ "$changed" -eq 1 ]; then
+    mkdir -p "$(dirname "$EXTRA")"
+    if [ -f "$EXTRA" ] && grep -q '^include_interfaces=' "$EXTRA"; then
+      sed "s|^include_interfaces=.*|include_interfaces=\"$new_inc\"|" "$EXTRA" > "$EXTRA.tmp"
+    else
+      { [ -f "$EXTRA" ] && cat "$EXTRA"; echo "include_interfaces=\"$new_inc\""; grep -qs '^exclude_interfaces=' "$EXTRA" || echo 'exclude_interfaces=""'; } > "$EXTRA.tmp"
+    fi
+    mv -f "$EXTRA.tmp" "$EXTRA"
+    [ -x "$UPDATE_SERVICES" ] && "$UPDATE_SERVICES" >/dev/null 2>&1
+  fi
+  new_ours=$(tr ' ' '\n' <<< "$new_ours" | grep -v '^$' || true)
+  if [ "$new_ours" != "$(cat "$LISTEN_FILE" 2>/dev/null)" ]; then
+    if [ -n "$new_ours" ]; then mkdir -p "$CFG_DIR"; printf '%s\n' "$new_ours" > "$LISTEN_FILE"; else rm -f "$LISTEN_FILE"; fi
+  fi
+  return 0
+}
+
+# ---------------------------------------------------------------- DHCP (optional, per link)
+# A link's DHCP is a server (dnsmasq on its bridge only: addresses for the other end, no DNS, no default route) or
+# a client (dhcpcd on its bridge: this server's address from the other end, and nothing else: no default route,
+# DNS, hostname or MTU). One per bridge. What runs is kept in RUN_DIR/dhcp-<bridge>.state; the server's leases are
+# in RUN_DIR/dhcp-<bridge>.leases.
+LEASE_TIME=12h
+dhcp_state() {   # dhcp_state BRIDGE KEY
+  local f=$RUN_DIR/dhcp-$1.state line
+  [ -f "$f" ] || return 0
+  while IFS= read -r line; do
+    [[ $line =~ ^$2=\"(.*)\"$ ]] && { echo "${BASH_REMATCH[1]}"; return 0; }
+  done < "$f"
+}
+pid_of() {   # pid_of PIDFILE NAME: the pid in PIDFILE, when that process is still NAME
+  local p
+  p=$(cat "$1" 2>/dev/null) && [[ $p =~ ^[0-9]+$ ]] && [ "$(cat "/proc/$p/comm" 2>/dev/null)" = "$2" ] && echo "$p"
+}
+prog_of() { [ "$1" = server ] && echo dnsmasq || echo dhcpcd; }
+dhcp_running() { local m; m=$(dhcp_state "$1" MODE); [ -n "$m" ] && pid_of "$(dhcp_state "$1" PIDFILE)" "$(prog_of "$m")" >/dev/null; }
+
+dhcp_stop() {   # dhcp_stop BRIDGE
+  local br=$1 m pf p n
+  m=$(dhcp_state "$br" MODE) pf=$(dhcp_state "$br" PIDFILE)
+  if p=$(pid_of "$pf" "$(prog_of "$m")"); then
+    # The client gives its lease back and takes the address off the bridge; the server just stops.
+    if [ "$m" = client ]; then dhcpcd -4 -k "$br" >/dev/null 2>&1 || kill "$p"; else kill "$p"; fi
+    for n in 1 2 3 4 5 6 7 8 9 10; do [ -e "/proc/$p" ] || break; sleep 0.3; done
+    log info "stopped the DHCP $m on $br"
+  fi
+  rm -f "$RUN_DIR/dhcp-$br.state" "$RUN_DIR/dhcp-$br.addr"
+}
+
+dhcp_start() {   # dhcp_start BRIDGE MODE SPEC: SPEC is the server's pool ("START END MASK"), or "client"
+  local br=$1 mode=$2 spec=$3 pf err s e m conf hook mgr
+  mkdir -p "$RUN_DIR"
+  if [ "$mode" = server ]; then
+    command -v dnsmasq >/dev/null || { log error "$br: dnsmasq not found, so there is no DHCP server"; return 1; }
+    read -r s e m <<< "$spec"
+    pf=$RUN_DIR/dhcp-$br.pid
+    # --port=0: no DNS. --dhcp-option=3: no router (default route). Only this bridge; Unraid's other dnsmasq
+    # (libvirt's, on virbr0) binds to its own bridge the same way, so the two don't meet.
+    if ! err=$(dnsmasq --conf-file=/dev/null --port=0 --interface="$br" --bind-dynamic --dhcp-authoritative \
+        --dhcp-range="$s,$e,$m,$LEASE_TIME" --dhcp-option=3 --dhcp-leasefile="$RUN_DIR/dhcp-$br.leases" --pid-file="$pf" 2>&1); then
+      log error "$br: could not start the DHCP server: $err"; return 1
+    fi
+    log info "DHCP server on $br: hands out $s to $e"
+  else
+    command -v dhcpcd >/dev/null || { log error "$br: dhcpcd not found, so there is no DHCP client"; return 1; }
+    exists "$br" || { log warn "$br does not exist yet: its DHCP client starts with it"; return 1; }
+    # A dhcpcd already running for every interface would take this one over with its own settings.
+    mgr=$(dhcpcd -P 2>/dev/null)
+    if [ -n "$mgr" ] && pid_of "$mgr" dhcpcd >/dev/null; then
+      log error "$br: dhcpcd already runs for every interface on this server, so the link's DHCP client can't use its own settings"; return 1
+    fi
+    conf=$RUN_DIR/dhcpcd-$br.conf hook=$RUN_DIR/dhcpcd-hook
+    cat > "$conf" <<EOF
+# thunderbolt-bridge: the DHCP client of $br. Only an address: no default route, DNS, hostname or MTU.
+clientid
+noipv4ll
+nogateway
+persistent
+nooption routers, classless_static_routes, static_routes, domain_name_servers, domain_name, domain_search, ntp_servers, host_name, interface_mtu
+EOF
+    # Its own hook instead of dhcpcd's, so nothing else (resolv.conf, NTP, the hostname) is touched. dhcpcd runs it
+    # with an environment of its own, so it is told where this run keeps its files.
+    printf '#!/bin/sh\nTBB_CFG_DIR=%q TBB_RUN_DIR=%q TBB_LOG=%q TBB_EXTRA=%q TBB_UPDATE_SERVICES=%q TBB_NOTIFY=%q exec %q dhcp-hook\n' \
+      "$CFG_DIR" "$RUN_DIR" "$LOG" "$EXTRA" "$UPDATE_SERVICES" "$NOTIFY_CMD" "$ME" > "$hook"; chmod 755 "$hook"
+    pf=$(dhcpcd -P -4 "$br" 2>/dev/null)
+    if ! err=$(dhcpcd -4 -b -q -f "$conf" -c "$hook" "$br" 2>&1); then
+      log error "$br: could not start the DHCP client: $err"; return 1
+    fi
+    log info "DHCP client on $br: asks the other end for an address"
+  fi
+  printf 'MODE="%s"\nSPEC="%s"\nPIDFILE="%s"\n' "$mode" "$spec" "$pf" > "$RUN_DIR/dhcp-$br.state"
+}
+
+# dhcp_sync [none]: starts the DHCP each valid, enabled link asks for, and stops what no link asks for any more or
+# runs with old settings (it then starts again with the new). With "none" every one stops.
+dhcp_sync() {
+  local i br f m
+  local -A want=() spec=() who=()
+  if [ "${1:-}" != none ]; then
+    for i in $(link_ids); do
+      read_conf "$LINK_DIR/$i.cfg" || continue
+      { [ -z "$(problem "$i")" ] && [ "${C[ENABLED]}" = yes ] && [ "${C[DHCP]}" != off ]; } || continue
+      br=${C[BRIDGE]}
+      if [ -n "${want[$br]:-}" ]; then
+        log warn "$i: only one link on a bridge can use DHCP, and ${who[$br]} already does on $br"; continue
+      fi
+      want[$br]=${C[DHCP]} who[$br]=$i
+      if [ "${C[DHCP]}" = server ]; then spec[$br]=$(pool_of); else spec[$br]=client; fi
+    done
+  fi
+  for f in "$RUN_DIR"/dhcp-*.state; do
+    [ -f "$f" ] || continue
+    br=${f##*/dhcp-} br=${br%.state}
+    m=$(dhcp_state "$br" MODE)
+    if [ "${want[$br]:-}" = "$m" ] && [ "${spec[$br]:-}" = "$(dhcp_state "$br" SPEC)" ]; then
+      dhcp_running "$br" && continue
+      log warn "the DHCP $m on $br had stopped; starting it again"
+    fi
+    dhcp_stop "$br"
+  done
+  for br in "${!want[@]}"; do
+    [ -f "$RUN_DIR/dhcp-$br.state" ] || dhcp_start "$br" "${want[$br]}" "${spec[$br]}"
+  done
+  return 0
+}
+
+# What dhcpcd runs when the client's lease changes (dhcpcd sets reason, interface, new_ip_address...). A new
+# address is logged, and Unraid's services reload so they listen on it, when they listen on the bridge.
+dhcp_hook() {
+  local br=${interface:-} addr=${new_ip_address:-} last
+  valid_if "$br" || return 0
+  case ${reason:-} in
+    BOUND|REBOOT|RENEW|REBIND)
+      last=$(cat "$RUN_DIR/dhcp-$br.addr" 2>/dev/null)
+      [ -n "$addr" ] && [ "$addr" != "$last" ] || return 0
+      printf '%s\n' "$addr" > "$RUN_DIR/dhcp-$br.addr"
+      log info "$br got $addr/${new_subnet_cidr:-?} from the other end (DHCP)"
+      if has_word "$(extra_get include_interfaces)" "$br" && [ -x "$UPDATE_SERVICES" ]; then "$UPDATE_SERVICES" >/dev/null 2>&1; fi ;;
+    EXPIRE|NAK)
+      log warn "$br lost its DHCP address ($reason); asking the other end again" ;;
+  esac
+  return 0
+}
+
+# ---------------------------------------------------------------- flow control (the driver's e2e option)
+# The driver reads e2e only when it loads, and the plugin never reloads it (unloading thunderbolt_net takes the
+# Thunderbolt core with it, which can hang a machine), so a change takes effect at the next boot. The link uses
+# flow control only when both ends have it on. "leave" leaves the file alone. Other options in it are kept.
+FLOW_NOTE='# thunderbolt-bridge: end-to-end flow control (Settings, Flow control). Used from the next boot.'
+flow_sync() {
+  local want line out='' new p kept
+  case ${G[FLOW_CONTROL]} in on) want=1 ;; off) want=0 ;; *) return 0 ;; esac
+  if [ -f "$MODPROBE" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      [ "$line" = "$FLOW_NOTE" ] && continue
+      if [[ $line =~ ^[[:space:]]*options[[:space:]]+thunderbolt_net([[:space:]]|$) ]]; then
+        kept=''
+        for p in ${line#*thunderbolt_net}; do [[ $p == e2e=* ]] || kept+=" $p"; done
+        [ -n "$kept" ] || continue
+        line="options thunderbolt_net$kept"
+      fi
+      out+="$line"$'\n'
+    done < "$MODPROBE"
+  fi
+  new="$out$FLOW_NOTE"$'\n'"options thunderbolt_net e2e=$want"$'\n'
+  [ "$new" = "$(cat "$MODPROBE" 2>/dev/null)"$'\n' ] && return 0
+  mkdir -p "$(dirname "$MODPROBE")"
+  if ! { printf '%s' "$new" > "$MODPROBE.tmp" && mv -f "$MODPROBE.tmp" "$MODPROBE"; }; then
+    log error "could not write $MODPROBE"; return 1
+  fi
+  log info "flow control will be ${G[FLOW_CONTROL]} from the next boot ($MODPROBE)"
+}
+
 with_lock() {   # one change at a time: udev and the page may both run this at once
   mkdir -p "$RUN_DIR"
   exec 9> "$RUN_DIR/lock"
@@ -273,18 +546,30 @@ case $cmd in
     else
       for i in $(link_ids); do apply_link "$i" manual || rc=1; done
     fi
+    listen_sync; dhcp_sync
     exit $rc ;;
   hotplug)
     valid_if "${2:-}" || exit 0
     [ -f "$LINK_DIR/$2.cfg" ] || { log info "${2} appeared; no link is set up for it, so it was left alone"; exit 0; }
     with_lock
-    apply_link "$2" hotplug; exit $? ;;
+    apply_link "$2" hotplug; rc=$?
+    dhcp_sync
+    exit $rc ;;
   boot)
     install_udev
     with_lock
     rc=0
     for i in $(link_ids); do apply_link "$i" boot || rc=1; done
+    listen_sync; dhcp_sync
     exit $rc ;;
+  sync)
+    with_lock; listen_sync; dhcp_sync ;;
+  cleanup)
+    with_lock; listen_sync none; dhcp_sync none ;;
+  dhcp-hook)
+    dhcp_hook ;;
+  flow-sync)
+    with_lock; flow_sync ;;
   remove-udev)
     rm -f "$RULE"; udevadm control --reload 2>/dev/null || true ;;
   check)
@@ -296,11 +581,15 @@ case $cmd in
   check-settings)   # check the plugin's own saved settings; prints what is wrong
     for k in "${GKEYS[@]}"; do G[$k]=${GDEF[$k]}; done; parse_conf "$CFG_FILE" G
     msg=$(gproblem); [ -z "$msg" ] || { echo "$msg"; exit 1; } ;;
+  pool)   # for tests/parity.sh: pool ADDRESS/PREFIX, the DHCP pool a server gets when it is left empty
+    valid_addr "${2:-}" && [ -n "${2:-}" ] || exit 2
+    C[ADDRESS]=$2 C[DHCP_START]='' C[DHCP_END]=''; pool_of ;;
   validate)   # for tests/parity.sh: validate KIND VALUE, exit 0 when valid
     case ${2:-} in
-      if) valid_if "${3-}" ;; addr) valid_addr "${3-}" ;; name) valid_name "${3-}" ;; mtu) valid_mtu "${3-}" ;;
+      if) valid_if "${3-}" ;; addr) valid_addr "${3-}" ;; name) valid_name "${3-}" ;; mtu) valid_mtu "${3-}" ;; yesno) yesno "${3-}" ;;
+      ip) valid_ip "${3-}" ;; dhcp) valid_dhcp "${3-}" ;; flow) valid_flow "${3-}" ;;
       lines) valid_lines "${3-}" ;; *) exit 2 ;;
     esac; exit $? ;;
   *)
-    sed -n '9,15p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+    sed -n '9,17p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

@@ -26,6 +26,10 @@ for v in '' peer 'peer-host' "the other end's box" 'x"y' 'a\b' 'a`b' 'a$b' ' lea
          "$(printf '%081d' 0)" "$(printf '%080d' 0)" 'ünïcode'; do same name "$v"; done
 for v in '' 576 575 1500 9000 65522 65523 0 01500 abc '1500 ' 100000; do same mtu "$v"; done
 for v in '' 99 100 1000 100000 100001 0100 abc '1000 ' 1e3; do same lines "$v"; done
+for v in yes no '' Yes YES 1 'yes ' maybe; do same yesno "$v"; done
+for v in '' 10.255.0.2 0.0.0.0 255.255.255.255 10.255.0.2/24 1.2.3 256.1.1.1 01.2.3.4 ' 1.2.3.4' '1.2.3.4 ' a.b.c.d; do same ip "$v"; done
+for v in off server client '' Server on dhcp 'off '; do same dhcp "$v"; done
+for v in on off leave '' On 1 'on '; do same flow "$v"; done
 
 # Both start a link from the same defaults.
 export TBB_CFG_DIR=/tmp/parity
@@ -42,7 +46,7 @@ settings_case() {   # settings_case KEY=VALUE
   if [ "$e" = "$p" ]; then pass=$((pass + 1)); else echo "  FAIL: settings message for $1: engine '$e', PHP '$p'"; failed=$((failed + 1)); fi
 }
 mkdir -p "$TBB_CFG_DIR/links"
-for kv in DEF_BRIDGE=br-tb0 'DEF_BRIDGE=a b' DEF_CREATE=maybe DEF_ADDRESS=1.2.3.4 DEF_FLUSH=1 DEF_TSO=auto DEF_MTU=10 LOG_LINES=5 NOTIFY=some; do
+for kv in DEF_BRIDGE=br-tb0 'DEF_BRIDGE=a b' DEF_CREATE=maybe DEF_ADDRESS=1.2.3.4 DEF_FLUSH=1 DEF_TSO=auto DEF_MTU=10 DEF_LISTEN=maybe DEF_DHCP=on FLOW_CONTROL=maybe LOG_LINES=5 NOTIFY=some; do
   settings_case "$kv"
 done
 rm -f "$TBB_CFG_DIR/thunderbolt-bridge.cfg"
@@ -52,7 +56,7 @@ export TBB_CFG_DIR=/tmp/parity
 mkdir -p $TBB_CFG_DIR/links
 msg_case() {   # msg_case KEY=VALUE...: a link file for thunderbolt0 with defaults, then these
   local f=$TBB_CFG_DIR/links/thunderbolt0.cfg e p
-  printf 'NAME="x"\nENABLED="yes"\nBRIDGE="br-tb0"\nCREATE="yes"\nADDRESS=""\nFLUSH="yes"\nTSO="off"\nMTU=""\n' > "$f"
+  printf 'NAME="x"\nENABLED="yes"\nBRIDGE="br-tb0"\nCREATE="yes"\nADDRESS=""\nFLUSH="yes"\nTSO="off"\nMTU=""\nLISTEN="yes"\nDHCP="off"\nDHCP_START=""\nDHCP_END=""\n' > "$f"
   for kv in "$@"; do sed -i "s|^${kv%%=*}=.*|${kv%%=*}=\"${kv#*=}\"|" "$f"; done
   e=$("$E" check thunderbolt0)
   p=$(php -r 'require $argv[1]; $c = read_conf($argv[2], link_defaults(DEFAULTS)); echo link_problem("thunderbolt0", $c);' "$D/include/common.php" "$f")
@@ -67,6 +71,40 @@ msg_case ADDRESS=10.0.0.1
 msg_case TSO=auto
 msg_case FLUSH=sometimes
 msg_case MTU=70000
+msg_case LISTEN=maybe
+msg_case DHCP=on
+msg_case DHCP=client
+msg_case DHCP=client ADDRESS=10.255.0.1/24
+msg_case DHCP=server
+msg_case DHCP=server ADDRESS=10.255.0.1/24
+msg_case DHCP=server ADDRESS=10.255.0.1/31
+msg_case DHCP=server ADDRESS=10.255.0.1/30
+msg_case DHCP=server ADDRESS=10.255.0.1/24 DHCP_START=10.255.0.300
+msg_case DHCP=server ADDRESS=10.255.0.1/24 DHCP_END=10.255.0
+msg_case DHCP=server ADDRESS=10.255.0.1/24 DHCP_START=10.255.0.10
+msg_case DHCP=server ADDRESS=10.255.0.1/24 DHCP_START=10.255.0.10 DHCP_END=10.255.0.20
+msg_case DHCP=server ADDRESS=10.255.0.1/24 DHCP_START=10.255.1.10 DHCP_END=10.255.0.20
+msg_case DHCP=server ADDRESS=10.255.0.1/24 DHCP_START=10.255.0.10 DHCP_END=10.255.0.255
+msg_case DHCP=server ADDRESS=10.255.0.1/24 DHCP_START=10.255.0.0 DHCP_END=10.255.0.20
+msg_case DHCP=server ADDRESS=10.255.0.1/24 DHCP_START=10.255.0.30 DHCP_END=10.255.0.20
+msg_case DHCP=server ADDRESS=10.255.0.50/24 DHCP_START=10.255.0.30 DHCP_END=10.255.0.60
+msg_case DHCP=server ADDRESS=172.16.200.9/12 DHCP_START=172.31.255.254 DHCP_END=172.31.255.254
+msg_case DHCP=server ADDRESS=192.168.7.200/16 DHCP_START=192.168.0.1 DHCP_END=192.169.0.1
+msg_case DHCP=off DHCP_START=nonsense
+# The pool a server gets when it is left empty is the same in both.
+pool_case() {   # pool_case ADDRESS EXPECTED
+  local e p
+  e=$("$E" pool "$1")
+  p=$(php -r 'require $argv[1]; $c = ["ADDRESS" => $argv[2], "DHCP_START" => "", "DHCP_END" => ""]; [$a, $b] = dhcp_pool($c); echo "$a $b";' "$D/include/common.php" "$1")
+  if [ "${e% *}" = "$p" ] && [ "${e% *}" = "$2" ]; then pass=$((pass + 1)); else echo "  FAIL: pool for $1: engine '${e% *}', PHP '$p', expected '$2'"; failed=$((failed + 1)); fi
+}
+pool_case 10.255.0.1/24 '10.255.0.2 10.255.0.254'
+pool_case 10.255.0.254/24 '10.255.0.1 10.255.0.253'
+pool_case 10.255.0.100/24 '10.255.0.101 10.255.0.254'
+pool_case 10.255.0.200/24 '10.255.0.1 10.255.0.199'
+pool_case 10.255.0.1/30 '10.255.0.2 10.255.0.2'
+pool_case 192.168.0.1/16 '192.168.0.2 192.168.255.254'
+pool_case 10.0.0.1/8 '10.0.0.2 10.255.255.254'
 msg_case 'NAME=a`b'
 
 if php -l "$D/include/common.php" >/dev/null && php -l "$D/include/exec.php" >/dev/null; then pass=$((pass + 1)); else echo "  FAIL: php -l"; failed=$((failed + 1)); fi

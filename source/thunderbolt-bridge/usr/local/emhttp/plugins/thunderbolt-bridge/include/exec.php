@@ -5,7 +5,8 @@
  *                             interfaces not set up yet, bridges to offer, conflicting plugins, log tail
  *   POST action=save-link     NEW=1 + IFACE for a new link, or ID for an existing one; LINK_DEFAULTS keys.
  *                             Saves, then applies the link straight away; replies {ok, applied, output}
- *   POST action=delete-link   ID. Removes the link's settings; the link itself is left as it is
+ *   POST action=delete-link   ID. Removes the link's settings; the link itself is left as it is. A bridge only
+ *                             this link had Unraid's services listen on comes out of Interface Extra; its DHCP stops
  *   POST action=apply         ID: apply one link now
  *   POST action=save-settings any subset of DEFAULTS' keys (the plugin's own settings); each validated
  *   POST action=clear-log
@@ -46,6 +47,9 @@ case 'status':
         'unset' => $unset,
         'bridges' => bridges(),
         'conflicts' => conflicts(),
+        'flow_control' => tb_flow_control(),
+        'flow_control_boot' => tb_flow_control_boot(),
+        'now_ms' => (int)round(microtime(true) * 1000),   // for the traffic rates the page works out between refreshes
         'log' => implode("\n", array_slice($log, -LOG_TAIL)),
     ]);
     break;
@@ -71,6 +75,8 @@ case 'save-link':
         $o = read_link($other);
         if ($c['ADDRESS'] !== '' && $o['ADDRESS'] === $c['ADDRESS'] && $o['BRIDGE'] !== $c['BRIDGE'])
             fail("Bridge address {$c['ADDRESS']} is already used by $other on {$o['BRIDGE']}");
+        if ($c['DHCP'] !== 'off' && $o['DHCP'] !== 'off' && $o['BRIDGE'] === $c['BRIDGE'])
+            fail("Only one link on a bridge can use DHCP, and $other already does on {$c['BRIDGE']}");
     }
     write_conf(LINK_DIR . "/$id.cfg", $c, LINK_DEFAULTS);   // every key written: a later change of defaults doesn't change this link
     $r = script(['apply', $id]);
@@ -81,6 +87,7 @@ case 'delete-link':
     $id = existing_id();
     @unlink(LINK_DIR . "/$id.cfg");
     @unlink(RUN_DIR . "/$id.state");
+    script(['sync']);   // a bridge only this link had in Interface Extra comes out of it; its DHCP stops
     echo json_encode(['ok' => true]);
     break;
 
@@ -99,6 +106,7 @@ case 'save-settings':
     foreach (DEFAULTS as $k => $_) if (isset($_POST[$k])) $g[$k] = trim((string)$_POST[$k]);
     if (($p = settings_problem($g)) !== '') fail($p);   // every key, posted or not: a bad value on disk is refused too
     write_conf(CFG_FILE, $g, DEFAULTS);
+    if (isset($_POST['FLOW_CONTROL']) && !($r = script(['flow-sync']))['ok']) fail($r['output'] ?: 'Could not write ' . MODPROBE_FILE, 500);
     echo json_encode(['ok' => true]);
     break;
 

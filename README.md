@@ -28,8 +28,22 @@ For each link, set in the **Thunderbolt Bridge** tab of **Settings, Network Sett
 | The interface's own addresses | removes IPv4 addresses on the Thunderbolt interface itself: in a bridge they make replies leave the wrong way | Remove them |
 | TCP segmentation offload | Off, On, or left as the driver sets it. With it on, bridged TCP over Thunderbolt can slow to about 1 MB/s | Off |
 | MTU | the MTU of the interface and of its bridge (VMs on the bridge keep their own); both ends must match | left as they are |
+| DHCP | optional. **Server**: dnsmasq answers on this bridge only and gives the other end an address from the pool, without DNS or a default route. **Client**: this server gets its bridge address from the other end, and nothing else (no default route, DNS, hostname or MTU); leave Bridge address empty. One link per bridge can use DHCP | off |
+| DHCP pool | the addresses a DHCP server hands out; both empty = the bridge's whole network except its own address (10.255.0.1/24: 10.255.0.2 to 10.255.0.254) | the whole network |
+| Unraid services | adds the bridge to **Settings, Network Settings, Interface Extra**, so the web GUI, SMB, NFS and SSH answer on the bridge address. The plugin takes out only what it added, when no link asks for it any more or when the plugin is removed; entries you added there yourself are never touched | listen |
 
 Each time a link is applied, the interface joins the bridge and comes up. Saving a link applies it straight away.
+
+Each link's card also shows:
+
+- the machine at the other end, the trained speed and lanes receiving and sending, the Thunderbolt security level,
+  and whether the driver's end-to-end flow control is on;
+- whether Unraid's services listen on the bridge;
+- with DHCP, whether the server or client runs, and the machines the server gave an address;
+- traffic now (worked out between the page's refreshes, every 10 seconds) and since the link came up;
+- receive errors since the link came up, split into corrupt frames (flagged by the Thunderbolt controller) and missed
+  ones (the rest of a packet after a lost frame). They are highlighted while they are rising. TCP resends what is
+  lost; errors that rise under load usually mean this server isn't keeping up with what it receives.
 
 ## Settings
 
@@ -42,6 +56,15 @@ Under the folded **Settings** heading on the same page, each with its own Apply 
 | Log | how many lines of the log are kept (100 to 100000) | 1000 |
 
 Deleting a link only removes its settings. The interface and the bridge are left as they are.
+
+## Flow control
+
+**Settings, Thunderbolt driver, Flow control** sets the driver's end-to-end flow control: the receiving end tells
+the sender when its receive ring is full. The link uses it only when both ends have it on. The driver reads the
+setting only when it loads, so a change takes effect at the next reboot; the page shows it until then. The plugin
+never reloads the driver: unloading `thunderbolt_net` also unloads the Thunderbolt core, which can hang the server.
+"Leave the driver's settings alone" (the default) doesn't touch the driver's options. Removing the plugin leaves them
+as they are.
 
 ## The other end
 
@@ -73,6 +96,8 @@ The `pkgMD5` in the .plg must match the package: put the local build's MD5 there
 ```
 thunderbolt-bridge apply [interface]   apply one link now, or every enabled link
 thunderbolt-bridge check interface     check a link's saved settings
+thunderbolt-bridge sync                bring Interface Extra and the DHCP servers and clients in line with the links
+thunderbolt-bridge flow-sync           write the Flow control setting into the driver's boot-time options
 ```
 
 ## Files on the server
@@ -81,12 +106,14 @@ thunderbolt-bridge check interface     check a link's saved settings
 |---|---|
 | `/boot/config/plugins/thunderbolt-bridge/links/<interface>.cfg` | a link's settings |
 | `/boot/config/plugins/thunderbolt-bridge/thunderbolt-bridge.cfg` | the plugin's settings (Settings on the page) |
+| `/boot/config/plugins/thunderbolt-bridge/listen.added` | the bridges the plugin added to Interface Extra (`/boot/config/network-extra.cfg`) |
 | `/etc/udev/rules.d/90-thunderbolt-bridge.rules` | the udev rule, written at every boot |
+| `/boot/config/modprobe.d/thunderbolt_net.conf` | the driver's options at boot; the plugin writes its `e2e` (flow control) when Flow control isn't "leave", and keeps the rest |
 | `/var/log/thunderbolt-bridge.log` | what the plugin did since the server started; also in syslog |
-| `/var/run/thunderbolt-bridge/` | the last result per link, and a lock |
+| `/var/run/thunderbolt-bridge/` | the last result per link, a lock, and the DHCP servers' and clients' state and leases |
 
-Removing the plugin removes the udev rule and leaves the links as they are. Their settings are kept for a
-reinstall.
+Removing the plugin removes the udev rule, takes the bridges it added out of Interface Extra, stops its DHCP
+servers and clients, and leaves the links as they are. Their settings are kept for a reinstall.
 
 ## Development
 

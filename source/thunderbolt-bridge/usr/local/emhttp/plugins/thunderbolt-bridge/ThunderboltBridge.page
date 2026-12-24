@@ -12,6 +12,15 @@ $tbbCsrf = $var['csrf_token'] ?? '';
 ?>
 <link type="text/css" rel="stylesheet" href="<?autov('/plugins/thunderbolt-bridge/css/unraid-plugin.css')?>">
 <script src="<?autov('/plugins/thunderbolt-bridge/js/unraid-plugin.js')?>"></script>
+<style>
+/* Five cells per card (the kit's grid has four): Interface, Other end, Bridge, Traffic, Last change. */
+#thunderbolt-bridge .tbb-grid.tbb-grid5 { grid-template-columns: repeat(5, minmax(0,1fr)); }
+@media (max-width: 1100px) {
+  #thunderbolt-bridge .tbb-grid.tbb-grid5 { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  #thunderbolt-bridge .tbb-grid5 .tbb-cell:nth-child(odd) { border-left: 0; }
+}
+@media (max-width: 640px) { #thunderbolt-bridge .tbb-grid.tbb-grid5 { grid-template-columns: minmax(0,1fr); } }
+</style>
 
 <div id="thunderbolt-bridge">
 <div id="tbb-conflict"></div>
@@ -36,6 +45,12 @@ $tbbCsrf = $var['csrf_token'] ?? '';
   <span class="tbb-help">created at boot, before VMs start, even while the cable is unplugged</span></dd></dl>
 <dl><dt>Bridge address:</dt><dd><input type="text" name="ADDRESS" maxlength="18" spellcheck="false" placeholder="e.g. 10.255.0.1/24">
   <span class="tbb-help">this server's address on the link, with its prefix; empty = leave the bridge's addresses alone</span></dd></dl>
+<dl><dt>DHCP:</dt><dd><select name="DHCP"><option value="off">Off (addresses are set by hand)</option><option value="server">Server: give the other end an address</option><option value="client">Client: get this server's address from the other end</option></select>
+  <span class="tbb-help">optional. The server answers on this bridge only, without DNS or a default route. The client takes only an address, no default route or DNS: leave Bridge address empty</span></dd></dl>
+<dl id="tbb-pool"><dt>DHCP pool:</dt><dd><input type="text" name="DHCP_START" maxlength="15" spellcheck="false" style="width:9em"> to <input type="text" name="DHCP_END" maxlength="15" spellcheck="false" style="width:9em">
+  <span class="tbb-help">the addresses the other end can get; empty = the bridge's whole network except its own address</span></dd></dl>
+<dl><dt>Unraid services:</dt><dd><select name="LISTEN"><option value="yes">Listen on this bridge (recommended)</option><option value="no">Leave Interface Extra alone</option></select>
+  <span class="tbb-help">adds the bridge to Settings, Network Settings, Interface Extra, so the web GUI, SMB, NFS and SSH answer on the bridge address. Taken out again when no link asks for it; entries you added there yourself are never touched</span></dd></dl>
 <details class="tbb-adv" id="tbb-adv"><summary>Advanced</summary>
 <dl><dt>The interface's own addresses:</dt><dd><select name="FLUSH"><option value="yes">Remove them (recommended)</option><option value="no">Keep them</option></select>
   <span class="tbb-help">an address on the Thunderbolt interface itself makes replies leave the wrong way once it is in the bridge</span></dd></dl>
@@ -63,7 +78,15 @@ $tbbCsrf = $var['csrf_token'] ?? '';
 <dl><dt>TCP segmentation offload:</dt><dd><select id="tbb-d-tso"><option value="off">Off (recommended when bridged)</option><option value="on">On</option><option value="leave">Leave as the driver sets it</option></select></dd></dl>
 <dl><dt>MTU:</dt><dd><input type="text" id="tbb-d-mtu" inputmode="numeric" maxlength="5" placeholder="e.g. 9000">
   <span class="tbb-help">empty = leave as the driver sets it; 576 to 65522</span></dd></dl>
+<dl><dt>DHCP:</dt><dd><select id="tbb-d-dhcp"><option value="off">Off</option><option value="server">Server: give the other end an address</option><option value="client">Client: get this server's address from the other end</option></select></dd></dl>
+<dl><dt>Unraid services:</dt><dd><select id="tbb-d-listen"><option value="yes">Listen on the bridge (recommended)</option><option value="no">Leave Interface Extra alone</option></select></dd></dl>
 <dl><dt>&nbsp;</dt><dd><div class="tbb-nbtns"><input type="button" id="tbb-nl-apply" value="Apply" disabled><input type="button" id="tbb-nl-reset" value="Reset" disabled></div></dd></dl>
+
+<div class="tbb-section tbb-head"><span class="tbb-grow">Thunderbolt driver</span></div>
+<div class="tbb-intro">The driver reads this only when it loads, so a change takes effect at the next reboot. The plugin never reloads the driver: that can hang the server.</div>
+<dl><dt>Flow control:</dt><dd><select id="tbb-flow"><option value="leave">Leave the driver's settings alone</option><option value="on">On (recommended)</option><option value="off">Off</option></select>
+  <span class="tbb-help">end-to-end flow control: the receiving end tells the sender when its ring is full. Used only when both ends have it on, so turning it off here turns it off for the link. <span id="tbb-flow-state"></span></span></dd></dl>
+<dl><dt>&nbsp;</dt><dd><div class="tbb-nbtns"><input type="button" id="tbb-fc-apply" value="Apply" disabled><input type="button" id="tbb-fc-reset" value="Reset" disabled></div></dd></dl>
 
 <div class="tbb-section tbb-head"><span class="tbb-grow">Notifications</span></div>
 <div class="tbb-intro">Unraid notifications, so they reach the browser, email or the agents you set up in Settings, Notifications.</div>
@@ -100,6 +123,7 @@ $tbbCsrf = $var['csrf_token'] ?? '';
   // Same rules as include/common.php and the engine.
   var RE_IF = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/, OCT = '(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])';
   var RE_ADDR = new RegExp('^(' + OCT + '\\.){3}' + OCT + '/([0-9]|[12][0-9]|3[0-2])$');
+  var RE_IP = new RegExp('^(' + OCT + '\\.){3}' + OCT + '$');
   var RE_BADNAME = /[\x00-\x1f\x7f"\\`$]/;
 
   // ---------------------------------------------------------------- cards
@@ -115,10 +139,16 @@ $tbbCsrf = $var['csrf_token'] ?? '';
       ? '<div><b>' + esc(l.id) + '</b> <span class="tbb-sub">' + esc(v.operstate) + '</span></div><div class="tbb-sub">MTU ' + esc(v.mtu) + ' · TSO ' + esc(c.TSO === 'leave' ? 'as the driver sets it' : c.TSO) + '</div>'
       : '<div><b>' + esc(l.id) + '</b></div><div class="tbb-sub">not connected</div>';
     var peerCell = p
-      ? '<div>' + esc(p.name) + '</div><div class="tbb-sub">' + esc([p.vendor, p.speed && (p.speed + (p.lanes ? ' × ' + p.lanes : ''))].filter(Boolean).join(' · ')) + '</div>'
+      ? '<div>' + esc(p.name) + (p.vendor ? ' <span class="tbb-sub">' + esc(p.vendor) + '</span>' : '') + '</div>' +
+        '<div class="tbb-sub" title="trained speed and lanes, receiving and sending">' + esc(rate(p.speed, p.lanes, '↓') + ' · ' + rate(p.tx_speed, p.tx_lanes, '↑')) + '</div>' +
+        '<div class="tbb-sub">' + esc(['security ' + (p.security || 'unknown'), state.flow_control && 'flow control ' + state.flow_control].filter(Boolean).join(' · ')) + '</div>'
       : '<div class="tbb-sub">' + (v.present ? 'unknown' : 'none') + '</div>';
+    var ls = v.listen || {};
+    var listen = ls.excluded ? '<span class="tbb-warn">services: excluded in Interface Extra</span>'
+      : ls.included ? 'services listen here' + (ls.ours ? '' : ' (set in Interface Extra)') : 'services don\'t listen here';
     var brCell = '<div class="tbb-path">' + esc(c.BRIDGE) + '</div><div class="tbb-sub">' +
-      (v.bridge_exists ? esc(v.bridge_addrs.length ? v.bridge_addrs.join(', ') : 'no address') : 'missing') + '</div>';
+      (v.bridge_exists ? esc(v.bridge_addrs.length ? v.bridge_addrs.join(', ') : 'no address') : 'missing') + '</div>' +
+      '<div class="tbb-sub">' + listen + '</div>' + dhcpLine(c, v);
     var lastCell = last.TIME ? '<div>' + ui.when(+last.TIME) + '</div><div class="tbb-sub">' + esc(last.MESSAGE) + '</div>'
       : '<div class="tbb-sub">not since the server started</div>';
     var trouble = l.problem ? l.problem + '. Edit the link to fix it.' : l.trouble ? l.trouble + '.' : '';
@@ -126,13 +156,73 @@ $tbbCsrf = $var['csrf_token'] ?? '';
       '<div class="tbb-card-head"><div class="tbb-card-title"><b>' + esc(label(l)) + '</b>' + pill(l) + '</div>' +
       '<div class="tbb-actions"><input type="button" data-act="apply" value="Apply now"' + (l.problem || c.ENABLED !== 'yes' ? ' disabled title="' + (l.problem ? 'Fix the settings first' : 'The link is paused') + '"' : '') + '>' +
       '<button type="button" class="tbb-kebab" data-act="menu" title="More" aria-label="More" aria-haspopup="menu"><i class="fa fa-ellipsis-v"></i></button></div></div>' +
-      '<div class="tbb-grid">' +
+      '<div class="tbb-grid tbb-grid5">' +
       '<div class="tbb-cell"><div class="tbb-label">Interface</div>' + ifCell + '</div>' +
       '<div class="tbb-cell"><div class="tbb-label">Other end</div>' + peerCell + '</div>' +
       '<div class="tbb-cell"><div class="tbb-label">Bridge</div>' + brCell + '</div>' +
+      '<div class="tbb-cell"><div class="tbb-label">Traffic</div>' + trafficCell(l) + '</div>' +
       '<div class="tbb-cell"><div class="tbb-label">Last change</div>' + lastCell + '</div>' +
       '</div>' + (trouble ? '<div class="tbb-problem tbb-bad">' + esc(trouble) + '</div>' : '') + '</div>';
   }
+  function dhcpLine(c, v) {
+    var d = v.dhcp || {};
+    if (c.DHCP !== 'server' && c.DHCP !== 'client') return '';
+    var what = c.DHCP === 'server' ? 'DHCP server' : 'DHCP client';
+    if (!d.running) return '<div class="tbb-sub"><span class="tbb-warn">' + what + ' not running</span></div>';
+    if (c.DHCP === 'client') return '<div class="tbb-sub">' + (v.bridge_addrs.length ? 'address from DHCP' : 'DHCP client: waiting for an address') + '</div>';
+    var ls = d.leases || [], now = Date.now() / 1000;
+    var active = ls.filter(function (x) { return !x.until || x.until > now; });
+    var title = active.map(function (x) { return x.ip + (x.name ? ' ' + x.name : '') + ' (' + x.mac + ')'; }).join('\n');
+    var pool = d.pool ? d.pool[0] + ' to ' + d.pool[1] : '';
+    return '<div class="tbb-sub" title="' + esc(title || pool) + '">DHCP server: ' +
+      esc(active.length ? active.map(function (x) { return x.ip + (x.name ? ' (' + x.name + ')' : ''); }).join(', ') : 'no leases yet' + (pool ? ', hands out ' + pool : '')) + '</div>';
+  }
+  function rate(speed, lanes, arrow) { return arrow + ' ' + (speed || '?') + (lanes ? ' × ' + lanes : ''); }
+
+  // ---------------------------------------------------------------- traffic
+  // Rates come from the counters of two refreshes in a row (10 s apart). The counters start again whenever the
+  // link comes back (a new interface), so a drop means a reconnect: that sample only starts a new measurement.
+  var prev = {};   // link id -> {t, s}: the last sample
+  var traffic = {};   // link id -> {rx, tx, errUp}: what the last two samples showed
+  function sample(links, nowMs) {
+    links.forEach(function (l) {
+      var s = l.live.stats, p = prev[l.id];
+      if (!s) { delete prev[l.id]; delete traffic[l.id]; return; }
+      if (p && nowMs > p.t && s.rx_bytes >= p.s.rx_bytes && s.tx_bytes >= p.s.tx_bytes) {
+        var dt = (nowMs - p.t) / 1000;
+        traffic[l.id] = { rx: (s.rx_bytes - p.s.rx_bytes) * 8 / dt, tx: (s.tx_bytes - p.s.tx_bytes) * 8 / dt, errUp: s.rx_errors - p.s.rx_errors };
+      } else delete traffic[l.id];
+      prev[l.id] = { t: nowMs, s: s };
+    });
+  }
+  function bits(b) {
+    var u = ['b/s', 'kb/s', 'Mb/s', 'Gb/s'], i = 0;
+    while (b >= 1000 && i < u.length - 1) { b /= 1000; i++; }
+    return (i ? b.toFixed(b < 10 ? 1 : 0) : Math.round(b)) + ' ' + u[i];
+  }
+  function bytes(n) {
+    var u = ['B', 'KB', 'MB', 'GB', 'TB'], i = 0;
+    while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
+    return (i ? n.toFixed(n < 10 ? 1 : 0) : n) + ' ' + u[i];
+  }
+  function count(n) { return n.toLocaleString(); }
+  function trafficCell(l) {
+    var s = l.live.stats, t = traffic[l.id];
+    if (!s) return '<div class="tbb-sub">not connected</div>';
+    var now = t ? '<div>↓ ' + esc(bits(t.rx)) + ' · ↑ ' + esc(bits(t.tx)) + '</div>' : '<div class="tbb-sub">measuring...</div>';
+    var total = '<div class="tbb-sub" title="since the link last came up">↓ ' + esc(bytes(s.rx_bytes)) + ' · ↑ ' + esc(bytes(s.tx_bytes)) + ' since connected</div>';
+    var other = s.rx_errors - s.rx_crc_errors - s.rx_missed_errors;
+    var parts = [s.rx_crc_errors && count(s.rx_crc_errors) + ' corrupt', s.rx_missed_errors && count(s.rx_missed_errors) + ' missed',
+      other > 0 && count(other) + ' other'].filter(Boolean);
+    var errs = s.rx_errors
+      ? '<div class="tbb-sub"><span class="' + (t && t.errUp > 0 ? 'tbb-warn' : '') + '" title="receive errors since the link came up: corrupt = frames the Thunderbolt controller flagged; missed = the rest of a packet after a lost frame. ' +
+        'TCP resends what is lost. Rising errors under load usually mean this server is not keeping up with what it receives">' +
+        esc(count(s.rx_errors) + ' receive errors (' + parts.join(', ') + ')') + (t && t.errUp > 0 ? ' · +' + esc(count(t.errUp)) + ' now' : '') + '</span></div>'
+      : '<div class="tbb-sub">no receive errors</div>';
+    var txe = s.tx_errors + s.tx_dropped ? '<div class="tbb-sub">' + esc(count(s.tx_errors + s.tx_dropped)) + ' send errors</div>' : '';
+    return now + total + errs + txe;
+  }
+
   function unsetNote() {
     if (!state.unset.length) return '';
     return '<div class="tbb-sub" style="margin:6px 0">Connected but not set up: ' + state.unset.map(function (u) {
@@ -221,7 +311,8 @@ $tbbCsrf = $var['csrf_token'] ?? '';
     ifSel.value = l ? l.id : (ifs[0] || CUSTOM);
     customToggle(ifSel, ifBox);
     f('NAME').value = c.NAME; f('ENABLED').value = c.ENABLED; f('CREATE').value = c.CREATE; f('ADDRESS').value = c.ADDRESS;
-    f('TSO').value = c.TSO; f('MTU').value = c.MTU; f('FLUSH').value = c.FLUSH;
+    f('TSO').value = c.TSO; f('MTU').value = c.MTU; f('FLUSH').value = c.FLUSH; f('LISTEN').value = c.LISTEN;
+    f('DHCP').value = c.DHCP; f('DHCP_START').value = c.DHCP_START; f('DHCP_END').value = c.DHCP_END; stashedAddr = ''; dhcpUI();
     fillBridges(c.BRIDGE);
     ifHelp();
     var d = state.defaults;   // Advanced opens by itself when one of its settings isn't the default, so it is never hidden
@@ -244,16 +335,44 @@ $tbbCsrf = $var['csrf_token'] ?? '';
     }
     return c;
   }
+  // DHCP: the pool shows only for a server, with the pool it gets when left empty as its placeholder. Choosing the
+  // client empties Bridge address (the address then comes from the other end); choosing back puts it back.
+  var stashedAddr = '';
+  function ipNum(a) { return a.split('.').reduce(function (n, o) { return n * 256 + +o; }, 0); }
+  function numIp(n) { return [n >>> 24 & 255, n >>> 16 & 255, n >>> 8 & 255, n & 255].join('.'); }
+  function defaultPool(addr) {   // same as dhcp_pool() in PHP
+    if (!RE_ADDR.test(addr)) return ['', ''];
+    var p = +addr.split('/')[1], host = ipNum(addr.split('/')[0]);
+    if (p > 30) return ['', ''];
+    var size = Math.pow(2, 32 - p), net = host - host % size, first = net + 1, last = net + size - 2;
+    return host - first > last - host ? [numIp(first), numIp(host - 1)] : [numIp(host + 1), numIp(last)];
+  }
+  function dhcpUI() {
+    var server = f('DHCP').value === 'server', pool = defaultPool(f('ADDRESS').value.trim());
+    $('#tbb-pool').style.display = server ? '' : 'none';
+    f('DHCP_START').placeholder = pool[0]; f('DHCP_END').placeholder = pool[1];
+  }
+  f('DHCP').addEventListener('change', function () {
+    var a = f('ADDRESS');
+    if (f('DHCP').value === 'client' && a.value.trim()) { stashedAddr = a.value; a.value = ''; }
+    else if (f('DHCP').value !== 'client' && !a.value.trim() && stashedAddr) { a.value = stashedAddr; stashedAddr = ''; }
+    dhcpUI();
+  });
+  f('ADDRESS').addEventListener('input', dhcpUI);
   function closeEditor() { form.style.display = 'none'; editing = null; drawItems(); }
   function collect() {
     return { NEW: f('NEW').value, ID: f('ID').value, IFACE: ifValue(), NAME: f('NAME').value.trim(), ENABLED: f('ENABLED').value,
-      BRIDGE: brValue(), CREATE: f('CREATE').value, ADDRESS: f('ADDRESS').value.trim(), FLUSH: f('FLUSH').value, TSO: f('TSO').value, MTU: f('MTU').value.trim() };
+      BRIDGE: brValue(), CREATE: f('CREATE').value, ADDRESS: f('ADDRESS').value.trim(), FLUSH: f('FLUSH').value, TSO: f('TSO').value, MTU: f('MTU').value.trim(), LISTEN: f('LISTEN').value,
+      DHCP: f('DHCP').value, DHCP_START: f('DHCP_START').value.trim(), DHCP_END: f('DHCP_END').value.trim() };
   }
   function ifField() { return ifSel.value === CUSTOM ? ifBox : ifSel; }
   function brField() { return brSel.value === CUSTOM ? brBox : brSel; }
   // Server errors are matched to the field they name, so they show in red under it.
   function fieldFor(msg) {
     if (/description/i.test(msg)) return f('NAME');
+    if (/DHCP pool end/i.test(msg)) return f('DHCP_END');
+    if (/DHCP pool/i.test(msg)) return f('DHCP_START');
+    if (/Invalid DHCP value|use DHCP/i.test(msg)) return f('DHCP');
     if (/bridge address/i.test(msg)) return f('ADDRESS');
     if (/create/i.test(msg)) return f('CREATE');
     if (/bridge/i.test(msg)) return brField();
@@ -261,6 +380,7 @@ $tbbCsrf = $var['csrf_token'] ?? '';
     if (/MTU/.test(msg)) return f('MTU');
     if (/TSO/.test(msg)) return f('TSO');
     if (/remove addresses/i.test(msg)) return f('FLUSH');
+    if (/Unraid services/i.test(msg)) return f('LISTEN');
     return null;
   }
   function check(d) {
@@ -270,6 +390,10 @@ $tbbCsrf = $var['csrf_token'] ?? '';
     if (!RE_IF.test(d.BRIDGE)) return [brField(), 'Enter a bridge name, e.g. br-tb0: letters, numbers, - _ and ., up to 15'];
     if (d.BRIDGE === (d.NEW === '1' ? d.IFACE : d.ID)) return [brField(), 'The bridge must be a different interface from the Thunderbolt one'];
     if (d.ADDRESS && !RE_ADDR.test(d.ADDRESS)) return [f('ADDRESS'), 'Use an IPv4 address with its prefix, e.g. 10.255.0.1/24'];
+    if (d.DHCP === 'client' && d.ADDRESS) return [f('ADDRESS'), 'With the DHCP client, leave the bridge address empty: the address comes from the other end'];
+    if (d.DHCP === 'server' && !d.ADDRESS) return [f('ADDRESS'), 'A DHCP server needs a bridge address: it answers from that address'];
+    if (d.DHCP_START && !RE_IP.test(d.DHCP_START)) return [f('DHCP_START'), 'Use an IPv4 address without a prefix, e.g. 10.255.0.2'];
+    if (d.DHCP_END && !RE_IP.test(d.DHCP_END)) return [f('DHCP_END'), 'Use an IPv4 address without a prefix, e.g. 10.255.0.254'];
     if (d.MTU && !(/^[0-9]{1,5}$/.test(d.MTU) && +d.MTU >= 576 && +d.MTU <= 65522)) return [f('MTU'), 'Leave it empty, or use 576 to 65522'];
     return null;
   }
@@ -300,7 +424,8 @@ $tbbCsrf = $var['csrf_token'] ?? '';
     ui.section({ id: 'tbb-nl', settings: settings, save: saveSettings, saved: refresh, fields: [
       ['#tbb-d-bridge', 'DEF_BRIDGE', g('DEF_BRIDGE')], ['#tbb-d-create', 'DEF_CREATE', g('DEF_CREATE')],
       ['#tbb-d-address', 'DEF_ADDRESS', g('DEF_ADDRESS')], ['#tbb-d-flush', 'DEF_FLUSH', g('DEF_FLUSH')],
-      ['#tbb-d-tso', 'DEF_TSO', g('DEF_TSO')], ['#tbb-d-mtu', 'DEF_MTU', g('DEF_MTU')]] }),
+      ['#tbb-d-tso', 'DEF_TSO', g('DEF_TSO')], ['#tbb-d-mtu', 'DEF_MTU', g('DEF_MTU')], ['#tbb-d-listen', 'DEF_LISTEN', g('DEF_LISTEN')], ['#tbb-d-dhcp', 'DEF_DHCP', g('DEF_DHCP')]] }),
+    ui.section({ id: 'tbb-fc', settings: settings, save: saveSettings, saved: refresh, fields: [['#tbb-flow', 'FLOW_CONTROL', g('FLOW_CONTROL')]] }),
     ui.section({ id: 'tbb-nt', settings: settings, save: saveSettings, saved: refresh, fields: [['#tbb-notify', 'NOTIFY', g('NOTIFY')]] }),
     ui.section({ id: 'tbb-lg', settings: settings, save: saveSettings, saved: refresh, fields: [['#tbb-loglines', 'LOG_LINES', g('LOG_LINES')]] })
   ];
@@ -317,12 +442,15 @@ $tbbCsrf = $var['csrf_token'] ?? '';
     drawConflict();
     drawItems();
     SECTIONS.forEach(function (x) { if (!x.dirty) x.load(); });   // a refresh never overwrites a change in progress
+    var now = state.flow_control, boot = state.flow_control_boot === 'default' ? 'on' : state.flow_control_boot;
+    $('#tbb-flow-state').innerHTML = !now ? 'The driver is not loaded now.'
+      : 'Now: ' + esc(now) + (boot !== now ? '. <span class="tbb-warn">From the next reboot: ' + esc(boot) + '</span>' : '.');
     var pre = $('#tbb-log'), atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 4;
     pre.textContent = state.log || '(empty)';
     if (atEnd) pre.scrollTop = pre.scrollHeight;
   }
   function refresh() {
-    return ui.api('status', null, true).then(function (s) { state = s; render(); }).catch(function (e) { $('#tbb-log').textContent = 'Could not load: ' + e.message; });
+    return ui.api('status', null, true).then(function (s) { state = s; sample(s.links, s.now_ms); render(); }).catch(function (e) { $('#tbb-log').textContent = 'Could not load: ' + e.message; });
   }
   var last = Date.now(), shown = root.offsetParent !== null;
   refresh();

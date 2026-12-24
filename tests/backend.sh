@@ -64,6 +64,33 @@ expect "bridge address" "$(jq_ links.0.live.bridge_addrs <<< "$r")" '["10.255.0.
 expect "nothing needs attention" "$(jq_ links.0.trouble <<< "$r")" ""
 expect "last result" "$(jq_ links.0.live.last.RESULT <<< "$r")" "ok"
 expect "bridge offered" "$(jq_ bridges <<< "$r")" '["br-tb0"]'
+expect "counters" "$(jq_ links.0.live.stats.rx_errors <<< "$r")" "0"
+expect "services listen on the bridge" "$(jq_ links.0.live.listen.included <<< "$r")" "true"
+expect "added by the plugin" "$(jq_ links.0.live.listen.ours <<< "$r")" "true"
+expect "in Interface Extra" "$(grep include_interfaces /boot/config/network-extra.cfg)" 'include_interfaces="br-tb0"'
+expect "a time for the traffic rates" "$(jq_ now_ms <<< "$r" | grep -cE '^[0-9]{13}$')" "1"
+
+echo "DHCP server: the card shows it runs, its pool and its leases"
+r=$(req POST save-link ID=thunderbolt0 DHCP=server); expect "ok" "$(jq_ ok <<< "$r")" "true"
+r=$(req GET status)
+expect "running" "$(jq_ links.0.live.dhcp.running <<< "$r")" "true"
+expect "pool" "$(jq_ links.0.live.dhcp.pool <<< "$r")" '["10.255.0.2","10.255.0.254"]'
+expect "no leases yet" "$(jq_ links.0.live.dhcp.leases <<< "$r")" "[]"
+expect "nothing needs attention" "$(jq_ links.0.trouble <<< "$r")" ""
+echo "$(($(date +%s) + 3600)) 02:00:00:00:00:01 10.255.0.23 peer-host 01:02:00:00:00:00:01" > /var/run/thunderbolt-bridge/dhcp-br-tb0.leases
+r=$(req GET status)
+expect "a lease" "$(jq_ links.0.live.dhcp.leases.0.ip <<< "$r")" "10.255.0.23"
+expect "the machine's name" "$(jq_ links.0.live.dhcp.leases.0.name <<< "$r")" "peer-host"
+r=$(req POST save-link NEW=1 IFACE=thunderbolt1 NAME=two BRIDGE=br-tb0 ADDRESS=10.255.0.1/24 DHCP=server)
+expect "a second DHCP link on the bridge refused" "$(jq_ error <<< "$r")" "Only one link on a bridge can use DHCP, and thunderbolt0 already does on br-tb0"
+r=$(req POST save-link ID=thunderbolt0 DHCP=client); expect "client with an address refused" "$(jq_ error <<< "$r")" "With the DHCP client, leave the bridge address empty: the address comes from the other end"
+pkill -x dnsmasq; sleep 0.5
+r=$(req GET status); expect "stopped: trouble" "$(jq_ links.0.trouble <<< "$r")" "The DHCP server on br-tb0 stopped. Apply now starts it again; the log may say why"
+r=$(req POST apply ID=thunderbolt0); expect "apply" "$(jq_ ok <<< "$r")" "true"
+r=$(req GET status); expect "running again" "$(jq_ links.0.live.dhcp.running <<< "$r")" "true"
+r=$(req POST save-link ID=thunderbolt0 DHCP=off); expect "DHCP off" "$(jq_ ok <<< "$r")" "true"
+r=$(req GET status); expect "stopped" "$(jq_ links.0.live.dhcp.mode <<< "$r")" ""
+expect "no server left" "$(pgrep -cx dnsmasq)" "0"
 
 echo "trouble is reported when the link falls out of the bridge"
 ip link set thunderbolt0 nomaster
@@ -87,12 +114,18 @@ expect "saved notifications" "$(jq_ settings.NOTIFY <<< "$r")" "all"
 expect "the existing link keeps its bridge" "$(jq_ links.0.cfg.BRIDGE <<< "$r")" "br-tb0"
 r=$(req POST save-settings LOG_LINES=5); expect "bad log length refused" "$(jq_ error <<< "$r")" "Invalid log length '5': use 100 to 100000 lines"
 r=$(req POST save-settings DEF_ADDRESS=10.66.0.1); expect "bad default address refused" "$(jq_ error <<< "$r")" "Invalid default bridge address '10.66.0.1': use an IPv4 address with its prefix, e.g. 10.255.0.1/24"
+r=$(req POST save-settings FLOW_CONTROL=off); expect "flow control off" "$(jq_ ok <<< "$r")" "true"
+expect "written for the next boot" "$(grep -v '^#' /boot/config/modprobe.d/thunderbolt_net.conf)" "options thunderbolt_net e2e=0"
+r=$(req GET status); expect "status: off from the next boot" "$(jq_ flow_control_boot <<< "$r")" "off"
+r=$(req POST save-settings FLOW_CONTROL=on); r=$(req GET status); expect "on again" "$(jq_ flow_control_boot <<< "$r")" "on"
+r=$(req POST save-settings FLOW_CONTROL=sometimes); expect "bad value refused" "$(jq_ error <<< "$r")" "Invalid flow control value"
 r=$(req GET save-settings NOTIFY=no); expect "GET refused" "$(jq_ error <<< "$r")" "POST required"
 
 echo "delete leaves the link as it is"
 r=$(req POST delete-link ID=thunderbolt0); expect "ok" "$(jq_ ok <<< "$r")" "true"
 expect "settings gone" "$(ls /boot/config/plugins/thunderbolt-bridge/links)" ""
 expect "still in the bridge" "$(basename "$(readlink /sys/class/net/thunderbolt0/master)")" "br-tb0"
+expect "taken out of Interface Extra" "$(grep include_interfaces /boot/config/network-extra.cfg)" 'include_interfaces=""'
 
 echo "backend: $pass passed, $failed failed"
 [ "$failed" -eq 0 ]
