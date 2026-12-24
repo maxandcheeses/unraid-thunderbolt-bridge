@@ -11,4 +11,4 @@ FROM debian:13-slim
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends iproute2 ethtool php-cli util-linux procps dnsmasq-base dhcpcd-base >/dev/null && rm -rf /var/lib/apt/lists/*
 EOF
 docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN --security-opt apparmor=unconfined -v "$PWD/source/thunderbolt-bridge:/plugin:ro" -v "$PWD/tests:/tests:ro" "$IMAGE" \
-  bash -c 'mount -o remount,rw /proc/sys && bash /tests/engine.sh && bash /tests/parity.sh && bash /tests/backend.sh'
+  bash -c 'mount -o remount,rw /proc/sys && mount -o remount,rw /sys && bash /tests/engine.sh && bash /tests/parity.sh && bash /tests/backend.sh'

@@ -53,9 +53,25 @@ Under the folded **Settings** heading on the same page, each with its own Apply 
 |---|---|---|
 | New links | what Add link fills in: bridge, create the bridge, bridge address, the interface's own addresses, TSO, MTU. Links already set up keep their own settings. When another link on a different bridge already has the default address, Add link offers the same address one range up (`10.255.1.1/24`, ...) | as in the table above |
 | Notifications | Unraid notifications when a link can't be put back, on every change, or never | when a link can't be put back |
-| Log | how many lines of the log are kept (100 to 100000) | 1000 |
 
 Deleting a link only removes its settings. The interface and the bridge are left as they are.
+
+## Diagnostics
+
+**Diagnostics**, next to Add link, shows a plain-text report to paste in a forum post or a GitHub issue, with Copy
+and Download. It covers the driver (loaded, flow control now and from the next boot, IOMMU mode), the Thunderbolt
+controllers and devices (security level, speed and lanes, what the other end offers), each link's settings and live
+state (bridge, MTU, TSO, RPS, error counters, Interface Extra, DHCP, the last apply), the Thunderbolt interrupts and
+the last 100 lines of the log. It leaves out this server's name, the other end's name, link descriptions, MAC
+addresses and serial numbers. For the whole server, also attach Tools, Diagnostics.
+
+## Devices waiting for approval
+
+With the Thunderbolt security level at `user` or `secure` (shown on each card), a Thunderbolt device such as a dock,
+drive enclosure or eGPU gets its PCIe connection only after it is approved. When one is plugged in and waiting, the
+page says so and shows how to approve it. The plugin doesn't approve devices itself: an approved device gets direct
+memory access, so that stays a deliberate step. Network links between two computers need no approval and are never
+listed.
 
 ## Flow control
 
@@ -109,7 +125,7 @@ thunderbolt-bridge flow-sync           write the Flow control setting into the d
 | `/boot/config/plugins/thunderbolt-bridge/listen.added` | the bridges the plugin added to Interface Extra (`/boot/config/network-extra.cfg`) |
 | `/etc/udev/rules.d/90-thunderbolt-bridge.rules` | the udev rule, written at every boot |
 | `/boot/config/modprobe.d/thunderbolt_net.conf` | the driver's options at boot; the plugin writes its `e2e` (flow control) when Flow control isn't "leave", and keeps the rest |
-| `/var/log/thunderbolt-bridge.log` | what the plugin did since the server started; also in syslog |
+| `/var/log/thunderbolt-bridge.log` | what the plugin did since the server started; also in syslog. In RAM: kept until the server restarts, and past 1 MB the oldest lines are dropped |
 | `/var/run/thunderbolt-bridge/` | the last result per link, a lock, and the DHCP servers' and clients' state and leases |
 
 Removing the plugin removes the udev rule, takes the bridges it added out of Interface Extra, stops its DHCP

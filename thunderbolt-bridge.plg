@@ -34,6 +34,14 @@
   gets this server's address from the other end.
 - A Flow control setting for the Thunderbolt driver, used from the next
   reboot (the plugin never reloads the driver).
+- The page tells you when a Thunderbolt device is waiting for approval,
+  and how to approve it.
+- Receive work (RPS) per link: auto picks the fast cores, so one core no
+  longer caps the speed. Set again every time the link connects.
+- A Diagnostics button: a report to paste when asking for help, without
+  names, MAC addresses or serial numbers.
+- The Log setting is gone: the log is kept until the server restarts,
+  and past 1 MB its oldest lines are dropped.
 - Settings: what new links start from, Unraid notifications (when a link
   can't be put back, on every change, or never) and how much log is kept.
 - Warns when another plugin that manages Thunderbolt links is installed.

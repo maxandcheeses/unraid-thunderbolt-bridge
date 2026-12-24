@@ -24,7 +24,14 @@ $tbbCsrf = $var['csrf_token'] ?? '';
 
 <div id="thunderbolt-bridge">
 <div id="tbb-conflict"></div>
-<div class="tbb-section tbb-head" style="border-top:0;margin-top:0"><span class="tbb-grow">Links</span><input type="button" id="tbb-add" value="Add link"></div>
+<div class="tbb-section tbb-head" style="border-top:0;margin-top:0"><span class="tbb-grow">Links</span><input type="button" id="tbb-diag-open" value="Diagnostics"><input type="button" id="tbb-add" value="Add link"></div>
+<div id="tbb-diag" style="display:none">
+  <div class="tbb-intro">A report for asking for help: paste it in a forum post or a GitHub issue. It leaves out this server's name,
+    the other end's name, link descriptions, MAC addresses and serial numbers; read it through before you post it. For the
+    whole server, also attach <a href="/Tools/Diagnostics">Tools, Diagnostics</a>.</div>
+  <textarea id="tbb-diag-text" readonly rows="18" spellcheck="false" style="width:100%;font-family:monospace;font-size:12px;box-sizing:border-box"></textarea>
+  <div class="tbb-nbtns"><input type="button" id="tbb-diag-copy" value="Copy"><input type="button" id="tbb-diag-save" value="Download"><input type="button" id="tbb-diag-refresh" value="Refresh"><input type="button" id="tbb-diag-close" value="Close"></div>
+</div>
 <div class="tbb-intro">Each link puts a Thunderbolt network interface into a bridge, and puts it back whenever the cable is
   reconnected or the machine at the other end restarts. VMs on the bridge reach that machine over the cable.</div>
 <div id="tbb-items"></div>
@@ -58,6 +65,8 @@ $tbbCsrf = $var['csrf_token'] ?? '';
   <span class="tbb-help">with it on, bridged TCP over Thunderbolt can slow to about 1 MB/s</span></dd></dl>
 <dl><dt>MTU:</dt><dd><input type="text" name="MTU" inputmode="numeric" maxlength="5" placeholder="e.g. 9000">
   <span class="tbb-help">for the interface and its bridge; empty = leave them as they are (1500); 576 to 65522; both ends must match. VMs keep their own</span></dd></dl>
+<dl><dt>Receive work (RPS):</dt><dd><input type="text" name="RPS" maxlength="40" spellcheck="false" placeholder="e.g. auto or 2,3">
+  <span class="tbb-help">the link has one receive queue, so one core does all its receive work and caps the speed. With RPS that core only empties the queue and other CPUs do the rest. auto = the fastest cores (P-cores), without the one taking the Thunderbolt interrupts; or a CPU list. Empty = off. Set again each time the link connects</span></dd></dl>
 </details>
 <dl><dt>&nbsp;</dt><dd><div class="tbb-buttons"><input type="button" id="tbb-save" value="Save and apply"><input type="button" id="tbb-cancel" value="Cancel">
   <span id="tbb-saved" class="tbb-sub"></span></div></dd></dl>
@@ -78,6 +87,8 @@ $tbbCsrf = $var['csrf_token'] ?? '';
 <dl><dt>TCP segmentation offload:</dt><dd><select id="tbb-d-tso"><option value="off">Off (recommended when bridged)</option><option value="on">On</option><option value="leave">Leave as the driver sets it</option></select></dd></dl>
 <dl><dt>MTU:</dt><dd><input type="text" id="tbb-d-mtu" inputmode="numeric" maxlength="5" placeholder="e.g. 9000">
   <span class="tbb-help">empty = leave as the driver sets it; 576 to 65522</span></dd></dl>
+<dl><dt>Receive work (RPS):</dt><dd><input type="text" id="tbb-d-rps" maxlength="40" spellcheck="false" placeholder="e.g. auto">
+  <span class="tbb-help">empty = off; auto = the fastest cores; or a CPU list such as 2,3</span></dd></dl>
 <dl><dt>DHCP:</dt><dd><select id="tbb-d-dhcp"><option value="off">Off</option><option value="server">Server: give the other end an address</option><option value="client">Client: get this server's address from the other end</option></select></dd></dl>
 <dl><dt>Unraid services:</dt><dd><select id="tbb-d-listen"><option value="yes">Listen on the bridge (recommended)</option><option value="no">Leave Interface Extra alone</option></select></dd></dl>
 <dl><dt>&nbsp;</dt><dd><div class="tbb-nbtns"><input type="button" id="tbb-nl-apply" value="Apply" disabled><input type="button" id="tbb-nl-reset" value="Reset" disabled></div></dd></dl>
@@ -92,13 +103,6 @@ $tbbCsrf = $var['csrf_token'] ?? '';
 <div class="tbb-intro">Unraid notifications, so they reach the browser, email or the agents you set up in Settings, Notifications.</div>
 <dl><dt>Notify:</dt><dd><select id="tbb-notify"><option value="errors">When a link can't be put back</option><option value="all">On every change (reconnects too)</option><option value="no">Never</option></select></dd></dl>
 <dl><dt>&nbsp;</dt><dd><div class="tbb-nbtns"><input type="button" id="tbb-nt-apply" value="Apply" disabled><input type="button" id="tbb-nt-reset" value="Reset" disabled></div></dd></dl>
-
-<div class="tbb-section tbb-head"><span class="tbb-grow">Log</span></div>
-<div class="tbb-intro">How much of the log below is kept. It is in memory and starts again when the server restarts.</div>
-<dl><dt>Keep the last:</dt><dd><span class="tbb-row"><input type="text" id="tbb-loglines" inputmode="numeric" maxlength="6"> lines</span>
-  <span class="tbb-help">100 to 100000</span></dd></dl>
-<dl><dt>&nbsp;</dt><dd><div class="tbb-nbtns"><input type="button" id="tbb-lg-apply" value="Apply" disabled><input type="button" id="tbb-lg-reset" value="Reset" disabled></div></dd></dl>
-</div>
 
 <div class="tbb-section tbb-head"><span class="tbb-grow">Log</span><input type="button" id="tbb-log-clear" value="Clear log"></div>
 <div class="tbb-intro">What the plugin has done since the server started, newest last.</div>
@@ -136,7 +140,7 @@ $tbbCsrf = $var['csrf_token'] ?? '';
   function card(l) {
     var c = l.cfg, v = l.live, p = v.peer, last = v.last || {};
     var ifCell = v.present
-      ? '<div><b>' + esc(l.id) + '</b> <span class="tbb-sub">' + esc(v.operstate) + '</span></div><div class="tbb-sub">MTU ' + esc(v.mtu) + ' · TSO ' + esc(c.TSO === 'leave' ? 'as the driver sets it' : c.TSO) + '</div>'
+      ? '<div><b>' + esc(l.id) + '</b> <span class="tbb-sub">' + esc(v.operstate) + '</span></div><div class="tbb-sub">MTU ' + esc(v.mtu) + ' · TSO ' + esc(c.TSO === 'leave' ? 'as the driver sets it' : c.TSO) + (v.rps ? ' · RPS CPUs ' + esc(v.rps) : '') + '</div>'
       : '<div><b>' + esc(l.id) + '</b></div><div class="tbb-sub">not connected</div>';
     var peerCell = p
       ? '<div>' + esc(p.name) + (p.vendor ? ' <span class="tbb-sub">' + esc(p.vendor) + '</span>' : '') + '</div>' +
@@ -244,6 +248,14 @@ $tbbCsrf = $var['csrf_token'] ?? '';
     $('#tbb-conflict').innerHTML = state.conflicts.length ? '<div class="tbb-warn">' + esc(state.conflicts.join(' and ')) +
       ' is installed and also manages Thunderbolt links. The two undo each other\'s changes: remove ' +
       (state.conflicts.length === 1 ? 'it' : 'them') + ' in the Plugins tab.</div>' : '';
+    // Read only: approving gives a device direct memory access, so the page says how and leaves it to the user.
+    $('#tbb-conflict').innerHTML += (state.tb_waiting || []).map(function (d) {
+      var what = [d.vendor, d.name].filter(Boolean).join(' ') || 'A Thunderbolt device';
+      return '<div class="tbb-warn">' + esc(what) + ' (' + esc(d.id) + ') is plugged in and waiting for approval: the ' +
+        'Thunderbolt security level (' + esc(d.security || 'unknown') + ') holds its PCIe connection until it is approved. ' +
+        'This plugin doesn\'t approve devices. Approve only a device you trust, since it then gets direct memory access: ' +
+        '<code>echo 1 &gt; /sys/bus/thunderbolt/devices/' + esc(d.id) + '/authorized</code>. Network links between computers need no approval.</div>';
+    }).join('');
   }
   function onCardClick(ev) {
     var b = ev.target.closest('[data-act]'); if (!b) return;
@@ -311,12 +323,12 @@ $tbbCsrf = $var['csrf_token'] ?? '';
     ifSel.value = l ? l.id : (ifs[0] || CUSTOM);
     customToggle(ifSel, ifBox);
     f('NAME').value = c.NAME; f('ENABLED').value = c.ENABLED; f('CREATE').value = c.CREATE; f('ADDRESS').value = c.ADDRESS;
-    f('TSO').value = c.TSO; f('MTU').value = c.MTU; f('FLUSH').value = c.FLUSH; f('LISTEN').value = c.LISTEN;
+    f('TSO').value = c.TSO; f('MTU').value = c.MTU; f('RPS').value = c.RPS; f('FLUSH').value = c.FLUSH; f('LISTEN').value = c.LISTEN;
     f('DHCP').value = c.DHCP; f('DHCP_START').value = c.DHCP_START; f('DHCP_END').value = c.DHCP_END; stashedAddr = ''; dhcpUI();
     fillBridges(c.BRIDGE);
     ifHelp();
     var d = state.defaults;   // Advanced opens by itself when one of its settings isn't the default, so it is never hidden
-    $('#tbb-adv').open = c.TSO !== d.TSO || c.MTU !== d.MTU || c.FLUSH !== d.FLUSH;
+    $('#tbb-adv').open = c.TSO !== d.TSO || c.MTU !== d.MTU || c.RPS !== d.RPS || c.FLUSH !== d.FLUSH;
     ui.clearFieldErrs(form); $('#tbb-saved').textContent = '';
     form.style.display = 'block';
     drawItems();
@@ -362,7 +374,7 @@ $tbbCsrf = $var['csrf_token'] ?? '';
   function closeEditor() { form.style.display = 'none'; editing = null; drawItems(); }
   function collect() {
     return { NEW: f('NEW').value, ID: f('ID').value, IFACE: ifValue(), NAME: f('NAME').value.trim(), ENABLED: f('ENABLED').value,
-      BRIDGE: brValue(), CREATE: f('CREATE').value, ADDRESS: f('ADDRESS').value.trim(), FLUSH: f('FLUSH').value, TSO: f('TSO').value, MTU: f('MTU').value.trim(), LISTEN: f('LISTEN').value,
+      BRIDGE: brValue(), CREATE: f('CREATE').value, ADDRESS: f('ADDRESS').value.trim(), FLUSH: f('FLUSH').value, TSO: f('TSO').value, MTU: f('MTU').value.trim(), RPS: f('RPS').value.trim(), LISTEN: f('LISTEN').value,
       DHCP: f('DHCP').value, DHCP_START: f('DHCP_START').value.trim(), DHCP_END: f('DHCP_END').value.trim() };
   }
   function ifField() { return ifSel.value === CUSTOM ? ifBox : ifSel; }
@@ -379,6 +391,7 @@ $tbbCsrf = $var['csrf_token'] ?? '';
     if (/interface/i.test(msg)) return ifField();
     if (/MTU/.test(msg)) return f('MTU');
     if (/TSO/.test(msg)) return f('TSO');
+    if (/RPS/.test(msg)) return f('RPS');
     if (/remove addresses/i.test(msg)) return f('FLUSH');
     if (/Unraid services/i.test(msg)) return f('LISTEN');
     return null;
@@ -424,11 +437,32 @@ $tbbCsrf = $var['csrf_token'] ?? '';
     ui.section({ id: 'tbb-nl', settings: settings, save: saveSettings, saved: refresh, fields: [
       ['#tbb-d-bridge', 'DEF_BRIDGE', g('DEF_BRIDGE')], ['#tbb-d-create', 'DEF_CREATE', g('DEF_CREATE')],
       ['#tbb-d-address', 'DEF_ADDRESS', g('DEF_ADDRESS')], ['#tbb-d-flush', 'DEF_FLUSH', g('DEF_FLUSH')],
-      ['#tbb-d-tso', 'DEF_TSO', g('DEF_TSO')], ['#tbb-d-mtu', 'DEF_MTU', g('DEF_MTU')], ['#tbb-d-listen', 'DEF_LISTEN', g('DEF_LISTEN')], ['#tbb-d-dhcp', 'DEF_DHCP', g('DEF_DHCP')]] }),
+      ['#tbb-d-tso', 'DEF_TSO', g('DEF_TSO')], ['#tbb-d-mtu', 'DEF_MTU', g('DEF_MTU')], ['#tbb-d-listen', 'DEF_LISTEN', g('DEF_LISTEN')], ['#tbb-d-dhcp', 'DEF_DHCP', g('DEF_DHCP')], ['#tbb-d-rps', 'DEF_RPS', g('DEF_RPS')]] }),
     ui.section({ id: 'tbb-fc', settings: settings, save: saveSettings, saved: refresh, fields: [['#tbb-flow', 'FLOW_CONTROL', g('FLOW_CONTROL')]] }),
-    ui.section({ id: 'tbb-nt', settings: settings, save: saveSettings, saved: refresh, fields: [['#tbb-notify', 'NOTIFY', g('NOTIFY')]] }),
-    ui.section({ id: 'tbb-lg', settings: settings, save: saveSettings, saved: refresh, fields: [['#tbb-loglines', 'LOG_LINES', g('LOG_LINES')]] })
+    ui.section({ id: 'tbb-nt', settings: settings, save: saveSettings, saved: refresh, fields: [['#tbb-notify', 'NOTIFY', g('NOTIFY')]] })
   ];
+
+  // ---------------------------------------------------------------- diagnostics
+  function loadDiag() {
+    $('#tbb-diag-text').value = 'loading...';
+    ui.api('diagnostics', null, true).then(function (r) { $('#tbb-diag-text').value = r.text; })
+      .catch(function (e) { $('#tbb-diag-text').value = 'Could not make the report: ' + e.message; });
+  }
+  $('#tbb-diag-open').onclick = function () { $('#tbb-diag').style.display = ''; loadDiag(); };
+  $('#tbb-diag-refresh').onclick = loadDiag;
+  $('#tbb-diag-close').onclick = function () { $('#tbb-diag').style.display = 'none'; };
+  $('#tbb-diag-copy').onclick = function () {
+    var t = $('#tbb-diag-text'), b = this;
+    var done = function () { b.value = 'Copied'; setTimeout(function () { b.value = 'Copy'; }, 1500); };
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(t.value).then(done, function () { t.select(); document.execCommand('copy'); done(); });
+    else { t.select(); document.execCommand('copy'); done(); }   // the webGUI is often plain http, where navigator.clipboard is missing
+  };
+  $('#tbb-diag-save').onclick = function () {
+    var a = document.createElement('a'), d = new Date();
+    a.href = URL.createObjectURL(new Blob([$('#tbb-diag-text').value], { type: 'text/plain' }));
+    a.download = 'thunderbolt-bridge-diagnostics-' + d.toISOString().slice(0, 16).replace(/[-:T]/g, '') + '.txt';
+    document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  };
 
   $('#tbb-log-clear').onclick = function () {
     ui.confirmBox('Clear the log?', 'Empty the log? This can\'t be undone.', 'Clear', function () { ui.api('clear-log').then(refresh).catch(function (e) { ui.alertBox(e.message); }); });

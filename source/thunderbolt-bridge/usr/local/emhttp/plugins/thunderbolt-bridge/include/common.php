@@ -25,7 +25,7 @@ const DEFAULTS = [
     'DEF_MTU'     => '',
     'DEF_LISTEN'  => 'yes',
     'DEF_DHCP'    => 'off',
-    'LOG_LINES'   => '1000',     // lines kept in the log
+    'DEF_RPS'     => '',
     'NOTIFY'      => 'errors',   // no | errors | all: Unraid notifications
     'FLOW_CONTROL' => 'leave',   // on | off | leave: the driver's e2e option, from the next boot
 ];
@@ -45,6 +45,7 @@ const LINK_DEFAULTS = [
     'DHCP'    => '',         // off | server (addresses for the other end) | client (this server's address from it)
     'DHCP_START' => '',      // the server's pool; both empty = the bridge's whole network but its own address
     'DHCP_END'   => '',
+    'RPS'     => '',         // '' = leave off | auto | a CPU list (2,3): the CPUs that do the receive work
 ];
 const STATE_KEYS = ['TIME' => '', 'RESULT' => '', 'MESSAGE' => '', 'ADDRESS' => '', 'BRIDGE' => ''];
 
@@ -95,6 +96,22 @@ function valid_if($s) { return is_string($s) && preg_match(RE_IF, $s) === 1; }
 function valid_addr($s) { return $s === '' || (is_string($s) && preg_match(RE_ADDR, $s) === 1); }
 function valid_ip($s) { return $s === '' || (is_string($s) && preg_match(RE_IP, $s) === 1); }   // without a prefix, or empty
 function valid_flow($s) { return in_array($s, ['on', 'off', 'leave'], true); }
+/* RPS: empty, auto, or a CPU list such as 2,3 or 0,2-5, each range low to high. */
+function valid_rps($s) {
+    if ($s === '' || $s === 'auto') return true;
+    if (!preg_match('/^\d{1,4}(-\d{1,4})?(,\d{1,4}(-\d{1,4})?)*$/D', $s)) return false;
+    foreach (explode(',', $s) as $p) { $r = explode('-', $p); if ((int)$r[0] > (int)end($r)) return false; }
+    return true;
+}
+/* The CPUs an rps_cpus mask names ("0000000c" or "00000000,0000000c") as a list: "2,3"; '' for none. */
+function mask_cpus($mask) {
+    $out = []; $groups = array_reverse(explode(',', trim($mask)));
+    foreach ($groups as $g => $hex) {
+        $v = hexdec($hex);
+        for ($i = 0; $i < 32; $i++) if ($v & (1 << $i)) $out[] = $g * 32 + $i;
+    }
+    return implode(',', $out);
+}
 function valid_dhcp($s) { return in_array($s, ['off', 'server', 'client'], true); }
 function valid_name($s) {
     return is_string($s) && strlen($s) <= 80 && $s === trim($s, " \t") && !preg_match('/[\x00-\x1f\x7f"\\\\`$]/', $s);
@@ -104,9 +121,6 @@ function valid_mtu($s) {
 }
 
 /* What is wrong with a link's settings, as a sentence ('' = nothing). Same wording as problem() in the engine. */
-function valid_lines($s) { return is_string($s) && preg_match('/^[0-9]{1,6}$/D', $s) && (int)$s >= LOG_MIN && (int)$s <= LOG_MAX; }
-const LOG_MIN = 100;
-const LOG_MAX = 100000;
 
 /* What is wrong with the plugin's settings ('' = nothing). Same wording as gproblem() in the engine. */
 function settings_problem($g) {
@@ -118,7 +132,7 @@ function settings_problem($g) {
     if (!valid_mtu($g['DEF_MTU'])) return "Invalid default MTU '{$g['DEF_MTU']}': leave it empty, or use " . MTU_MIN . ' to ' . MTU_MAX;
     if (!in_array($g['DEF_LISTEN'], ['yes', 'no'], true)) return 'Invalid default Unraid services value';
     if (!valid_dhcp($g['DEF_DHCP'])) return 'Invalid default DHCP value';
-    if (!valid_lines($g['LOG_LINES'])) return "Invalid log length '{$g['LOG_LINES']}': use " . LOG_MIN . ' to ' . LOG_MAX . ' lines';
+    if (!valid_rps($g['DEF_RPS'])) return "Invalid default RPS value '{$g['DEF_RPS']}': leave it empty, use auto, or a CPU list such as 2,3 or 2-5";
     if (!in_array($g['NOTIFY'], ['no', 'errors', 'all'], true)) return 'Invalid notifications value';
     if (!valid_flow($g['FLOW_CONTROL'])) return 'Invalid flow control value';
     return '';
@@ -134,7 +148,7 @@ function read_settings() {
 function link_defaults($g = null) {
     $g = $g ?? read_settings();
     $d = LINK_DEFAULTS;
-    foreach (['BRIDGE', 'CREATE', 'ADDRESS', 'FLUSH', 'TSO', 'MTU', 'LISTEN', 'DHCP'] as $k) $d[$k] = $g["DEF_$k"];
+    foreach (['BRIDGE', 'CREATE', 'ADDRESS', 'FLUSH', 'TSO', 'MTU', 'LISTEN', 'DHCP', 'RPS'] as $k) $d[$k] = $g["DEF_$k"];
     return $d;
 }
 function read_link($id) { return read_conf(LINK_DIR . "/$id.cfg", link_defaults()); }
@@ -151,6 +165,7 @@ function link_problem($if, $c) {
     if (!in_array($c['TSO'], ['off', 'on', 'leave'], true)) return 'Invalid TSO value';
     if (!valid_mtu($c['MTU'])) return "Invalid MTU '{$c['MTU']}': leave it empty, or use " . MTU_MIN . ' to ' . MTU_MAX;
     if (!in_array($c['LISTEN'], ['yes', 'no'], true)) return 'Invalid Unraid services value';
+    if (!valid_rps($c['RPS'])) return "Invalid RPS value '{$c['RPS']}': leave it empty, use auto, or a CPU list such as 2,3 or 2-5";
     if (!valid_dhcp($c['DHCP'])) return 'Invalid DHCP value';
     if (!valid_ip($c['DHCP_START'])) return "Invalid DHCP pool start '{$c['DHCP_START']}': use an IPv4 address without a prefix, e.g. 10.255.0.2";
     if (!valid_ip($c['DHCP_END'])) return "Invalid DHCP pool end '{$c['DHCP_END']}': use an IPv4 address without a prefix, e.g. 10.255.0.254";
@@ -275,6 +290,24 @@ function tb_flow_control() {
     return $v === '' ? '' : (in_array($v, ['Y', '1'], true) ? 'on' : 'off');
 }
 
+/* Thunderbolt devices plugged in and waiting for approval: with the controller's security level at user or secure,
+ * a device's PCIe connection (a dock, drive enclosure, eGPU...) waits until someone approves it. The plugin only
+ * reports them: approving gives the device direct memory access, so that stays a deliberate step. The machine at the
+ * other end of a network link is an XDomain, not a device: it needs no approval and is never listed. */
+function tb_waiting_devices() {
+    $base = getenv('TBB_TB_DEVICES') ?: '/sys/bus/thunderbolt/devices';
+    $out = [];
+    foreach (glob("$base/*", GLOB_ONLYDIR) ?: [] as $d) {
+        if (!preg_match('/^DEVTYPE=thunderbolt_device$/m', (string)@file_get_contents("$d/uevent"))) continue;
+        if (sys_read("$d/authorized") !== '0') continue;
+        $id = basename($d);
+        $domain = preg_match('/^(\d+)-/', $id, $m) ? "domain{$m[1]}" : '';
+        $out[] = ['id' => $id, 'name' => sys_read("$d/device_name"), 'vendor' => sys_read("$d/vendor_name"),
+                  'security' => $domain !== '' ? sys_read("$base/$domain/security") : ''];
+    }
+    return $out;
+}
+
 /* Flow control from the next boot, from the driver's options: 'on', 'off', or 'default' (no e2e option: the
  * driver's default, on). The last e2e given wins, as with modprobe. */
 function tb_flow_control_boot() {
@@ -320,6 +353,7 @@ function link_live($if, $c) {
         'operstate'   => $present ? sys_read(SYSNET . "/$if/operstate") : '',
         'mac'         => $present ? sys_read(SYSNET . "/$if/address") : '',
         'mtu'         => $present ? sys_read(SYSNET . "/$if/mtu") : '',
+        'rps'         => $present ? mask_cpus(sys_read(SYSNET . "/$if/queues/rx-0/rps_cpus")) : '',
         'master'      => $present ? if_master($if) : '',
         'stray_addrs' => $present ? ipv4_addrs($if) : [],
         'peer'        => $present ? tb_peer($if) : null,

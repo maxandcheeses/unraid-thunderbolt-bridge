@@ -38,15 +38,16 @@ LISTEN_FILE=$CFG_DIR/listen.added   # the bridges this plugin added there, one p
 ME=$(readlink -f "$0")
 # The Thunderbolt network driver's options at boot: Unraid copies /boot/config/modprobe.d to /etc/modprobe.d.
 MODPROBE=${TBB_MODPROBE:-/boot/config/modprobe.d/thunderbolt_net.conf}
+SYSCPU=${TBB_SYSCPU:-/sys/devices/system/cpu} INTERRUPTS=${TBB_INTERRUPTS:-/proc/interrupts} PROCIRQ=${TBB_PROCIRQ:-/proc/irq}
 
 # The plugin's own settings. The defaults here and in include/common.php must match (tests/parity.sh).
-GKEYS=(DEF_BRIDGE DEF_CREATE DEF_ADDRESS DEF_FLUSH DEF_TSO DEF_MTU DEF_LISTEN DEF_DHCP LOG_LINES NOTIFY FLOW_CONTROL)
+GKEYS=(DEF_BRIDGE DEF_CREATE DEF_ADDRESS DEF_FLUSH DEF_TSO DEF_MTU DEF_LISTEN DEF_DHCP DEF_RPS NOTIFY FLOW_CONTROL)
 declare -A GDEF=([DEF_BRIDGE]=br-tb0 [DEF_CREATE]=yes [DEF_ADDRESS]=10.255.0.1/24 [DEF_FLUSH]=yes [DEF_TSO]=off
-                 [DEF_MTU]='' [DEF_LISTEN]=yes [DEF_DHCP]=off [LOG_LINES]=1000 [NOTIFY]=errors [FLOW_CONTROL]=leave)
+                 [DEF_MTU]='' [DEF_LISTEN]=yes [DEF_DHCP]=off [DEF_RPS]='' [NOTIFY]=errors [FLOW_CONTROL]=leave)
 # One link. Keys a link file leaves out come from the DEF_* settings above.
-KEYS=(NAME ENABLED BRIDGE CREATE ADDRESS FLUSH TSO MTU LISTEN DHCP DHCP_START DHCP_END)
+KEYS=(NAME ENABLED BRIDGE CREATE ADDRESS FLUSH TSO MTU LISTEN DHCP DHCP_START DHCP_END RPS)
 declare -A DEF=([NAME]='' [ENABLED]=yes [BRIDGE]='' [CREATE]='' [ADDRESS]='' [FLUSH]='' [TSO]='' [MTU]='' [LISTEN]=''
-                [DHCP]='' [DHCP_START]='' [DHCP_END]='')
+                [DHCP]='' [DHCP_START]='' [DHCP_END]='' [RPS]='')
 
 # ---------------------------------------------------------------- validators (same as include/common.php)
 RE_IF='^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$'
@@ -62,10 +63,17 @@ valid_ip() { [[ -z $1 || $1 =~ $RE_IP ]]; }   # an address without a prefix, or 
 valid_dhcp() { [[ $1 == off || $1 == server || $1 == client ]]; }
 valid_name() { [[ ${#1} -le 80 && ! $1 =~ $RE_BADNAME && $1 == "${1#[[:space:]]}" && $1 == "${1%[[:space:]]}" ]]; }
 valid_mtu() { [[ -z $1 ]] || { [[ $1 =~ ^[0-9]{1,5}$ ]] && ((10#$1 >= MTU_MIN && 10#$1 <= MTU_MAX)); }; }
-LOG_MIN=100 LOG_MAX=100000
-valid_lines() { [[ $1 =~ ^[0-9]{1,6}$ ]] && ((10#$1 >= LOG_MIN && 10#$1 <= LOG_MAX)); }
+LOG_MAX=${TBB_LOG_MAX:-1048576}   # bytes: the log is in RAM until the server restarts; past this the oldest lines go
 yesno() { [[ $1 == yes || $1 == no ]]; }
 valid_tso() { [[ $1 == off || $1 == on || $1 == leave ]]; }
+# RPS: empty (left off), auto, or a CPU list such as 2,3 or 0,2-5 (each range low to high).
+valid_rps() {
+  local part a b
+  [[ -z $1 || $1 == auto ]] && return 0
+  [[ $1 =~ ^[0-9]{1,4}(-[0-9]{1,4})?(,[0-9]{1,4}(-[0-9]{1,4})?)*$ ]] || return 1
+  IFS=, read -r -a parts <<< "$1"
+  for part in "${parts[@]}"; do a=${part%-*} b=${part#*-}; ((10#$a <= 10#$b)) || return 1; done
+}
 valid_flow() { [[ $1 == on || $1 == off || $1 == leave ]]; }
 valid_notify() { [[ $1 == no || $1 == errors || $1 == all ]]; }
 
@@ -78,8 +86,8 @@ gproblem() {
   valid_tso "${G[DEF_TSO]}" || { echo 'Invalid default TSO value'; return; }
   valid_mtu "${G[DEF_MTU]}" || { echo "Invalid default MTU '${G[DEF_MTU]}': leave it empty, or use $MTU_MIN to $MTU_MAX"; return; }
   yesno "${G[DEF_LISTEN]}" || { echo 'Invalid default Unraid services value'; return; }
+  valid_rps "${G[DEF_RPS]}" || { echo "Invalid default RPS value '${G[DEF_RPS]}': leave it empty, use auto, or a CPU list such as 2,3 or 2-5"; return; }
   valid_dhcp "${G[DEF_DHCP]}" || { echo 'Invalid default DHCP value'; return; }
-  valid_lines "${G[LOG_LINES]}" || { echo "Invalid log length '${G[LOG_LINES]}': use $LOG_MIN to $LOG_MAX lines"; return; }
   valid_notify "${G[NOTIFY]}" || { echo 'Invalid notifications value'; return; }
   valid_flow "${G[FLOW_CONTROL]}" || { echo 'Invalid flow control value'; return; }
 }
@@ -98,6 +106,7 @@ problem() {
   valid_tso "${C[TSO]}" || { echo 'Invalid TSO value'; return; }
   valid_mtu "${C[MTU]}" || { echo "Invalid MTU '${C[MTU]}': leave it empty, or use $MTU_MIN to $MTU_MAX"; return; }
   yesno "${C[LISTEN]}" || { echo 'Invalid Unraid services value'; return; }
+  valid_rps "${C[RPS]}" || { echo "Invalid RPS value '${C[RPS]}': leave it empty, use auto, or a CPU list such as 2,3 or 2-5"; return; }
   valid_dhcp "${C[DHCP]}" || { echo 'Invalid DHCP value'; return; }
   valid_ip "${C[DHCP_START]}" || { echo "Invalid DHCP pool start '${C[DHCP_START]}': use an IPv4 address without a prefix, e.g. 10.255.0.2"; return; }
   valid_ip "${C[DHCP_END]}" || { echo "Invalid DHCP pool end '${C[DHCP_END]}': use an IPv4 address without a prefix, e.g. 10.255.0.254"; return; }
@@ -176,7 +185,7 @@ read_conf() {   # read_conf FILE: fills C from the defaults (the DEF_* settings)
   local k
   for k in "${KEYS[@]}"; do C[$k]=${DEF[$k]}; done
   C[BRIDGE]=${G[DEF_BRIDGE]} C[CREATE]=${G[DEF_CREATE]} C[ADDRESS]=${G[DEF_ADDRESS]}
-  C[FLUSH]=${G[DEF_FLUSH]} C[TSO]=${G[DEF_TSO]} C[MTU]=${G[DEF_MTU]} C[LISTEN]=${G[DEF_LISTEN]} C[DHCP]=${G[DEF_DHCP]}
+  C[FLUSH]=${G[DEF_FLUSH]} C[TSO]=${G[DEF_TSO]} C[MTU]=${G[DEF_MTU]} C[LISTEN]=${G[DEF_LISTEN]} C[DHCP]=${G[DEF_DHCP]} C[RPS]=${G[DEF_RPS]}
   parse_conf "$1" C
 }
 
@@ -199,9 +208,9 @@ log() {   # log LEVEL MESSAGE
   mkdir -p "$(dirname "$LOG")"
   printf '%s %-5s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" "$2" >> "$LOG"
   logger -t "$PLUGIN" -- "$2" 2>/dev/null || true
-  local keep=${G[LOG_LINES]:-${GDEF[LOG_LINES]}}
-  if [ "$(wc -l < "$LOG")" -gt $((keep + 200)) ]; then
-    tail -n "$keep" "$LOG" > "$LOG.tmp" && mv -f "$LOG.tmp" "$LOG"
+  # Past LOG_MAX, keep the newest three quarters (whole lines), so it isn't trimmed again on every line.
+  if [ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -gt "$LOG_MAX" ]; then
+    tail -c $((LOG_MAX * 3 / 4)) "$LOG" | sed 1d > "$LOG.tmp" && mv -f "$LOG.tmp" "$LOG"
   fi
   # Unraid's own notifications reach the browser, email and agents the user set up.
   if [ -x "$NOTIFY_CMD" ] && { [ "${G[NOTIFY]:-}" = all ] || { [ "${G[NOTIFY]:-}" = errors ] && [ "$1" = error ]; }; }; then
@@ -212,10 +221,83 @@ log() {   # log LEVEL MESSAGE
 exists() { [ -e "/sys/class/net/$1" ]; }
 is_bridge() { [ -d "/sys/class/net/$1/bridge" ]; }
 
+# ---------------------------------------------------------------- RPS (receive packet steering)
+# The Thunderbolt interface has one receive queue, so one core does all the receive work. With RPS that core only
+# empties the ring and hands each packet on to the CPUs listed, which do the bridge, firewall and TCP work.
+list_expand() {   # list_expand "0-2,5" -> "0 1 2 5"
+  local part a b c
+  IFS=, read -r -a parts <<< "$1"
+  for part in "${parts[@]}"; do
+    [[ $part =~ ^[0-9]+(-[0-9]+)?$ ]] || continue
+    a=${part%-*} b=${part#*-}
+    for ((c = 10#$a; c <= 10#$b; c++)); do printf '%s ' "$c"; done
+  done
+}
+# cpus_mask LIST: "2,3" -> the hex mask rps_cpus takes, in comma-separated 32-bit groups ("0000000c").
+cpus_mask() {
+  local c g i v top=0 out=''
+  local -A bits=()
+  for c in $(list_expand "$1"); do bits[$c]=1; ((c > top)) && top=$c; done
+  for ((g = top / 32; g >= 0; g--)); do
+    v=0
+    for ((i = 0; i < 32; i++)); do [ -n "${bits[$((g * 32 + i))]:-}" ] && v=$((v | (1 << i))); done
+    out+="${out:+,}$(printf '%08x' "$v")"
+  done
+  echo "$out"
+}
+# auto_cpus: the CPUs "auto" uses: the fastest cores (on Intel hybrid CPUs the P-cores), without the cores that take
+# the busy Thunderbolt interrupts (both threads of each). A controller has several Thunderbolt interrupts, but only the
+# network link's rings are busy: one counts when it has at least a tenth of the busiest one's interrupts. Right after
+# boot, before the link has carried traffic (the busiest under 100000), they can't be told apart, and only the
+# busiest one's core is left out. When the busy ones leave no fast core, only the busiest one's core is left out;
+# slower cores are used only on a CPU with no fast core free at all. E.g. "2,3".
+auto_cpus() {
+  local cpu n f max=0 irq cnt top=0 c s busy=' ' one=' ' cpus out
+  local -A freq=() count=()
+  for cpu in "$SYSCPU"/cpu[0-9]*; do
+    [ -d "$cpu" ] || continue
+    n=${cpu##*cpu}
+    [ "$(cat "$cpu/online" 2>/dev/null || echo 1)" = 1 ] || continue
+    f=$(cat "$cpu/cpufreq/cpuinfo_max_freq" 2>/dev/null || echo 0)
+    freq[$n]=$f; ((f > max)) && max=$f
+  done
+  while read -r irq cnt; do count[$irq]=$cnt; ((cnt > top)) && top=$cnt; done < <(awk '/thunderbolt/ {
+      s = 0; for (i = 2; i <= NF; i++) if ($i ~ /^[0-9]+$/) s += $i; sub(":", "", $1); if (s > 0) print $1, s }' "$INTERRUPTS" 2>/dev/null)
+  for irq in "${!count[@]}"; do
+    ((count[$irq] * 10 >= top)) || continue
+    ((top >= 100000 || count[$irq] == top)) || continue
+    for c in $(list_expand "$(cat "$PROCIRQ/$irq/effective_affinity_list" 2>/dev/null)"); do
+      for s in $(list_expand "$(cat "$SYSCPU/cpu$c/topology/thread_siblings_list" 2>/dev/null || echo "$c")"); do
+        busy+="$s "; ((count[$irq] == top)) && one+="$s "
+      done
+    done
+  done
+  cpus=$(printf '%s\n' "${!freq[@]}" | sort -n)
+  # left EXCLUDED FAST: the CPUs not in EXCLUDED (" 0 1 "), only the fastest ones when FAST is yes
+  left() { local n o=''; for n in $cpus; do
+      [ "$2" = yes ] && [ "${freq[$n]}" != "$max" ] && continue
+      [[ $1 == *" $n "* ]] || o+="${o:+,}$n"
+    done; echo "$o"; }
+  out=$(left "$busy" yes); [ -n "$out" ] || out=$(left "$one" yes); [ -n "$out" ] || out=$(left "$busy" no)
+  [ -n "$out" ] || out=$(left ' ' no)
+  echo "$out"
+}
+# set_rps IFACE: applies the loaded link's RPS setting. Prints the CPUs used, nothing when it is left off.
+set_rps() {
+  local ifc=$1 cpus mask q
+  [ -n "${C[RPS]}" ] || return 0
+  cpus=${C[RPS]}; [ "$cpus" = auto ] && cpus=$(auto_cpus)
+  mask=$(cpus_mask "$cpus")
+  for q in "/sys/class/net/$ifc"/queues/rx-*/rps_cpus; do
+    if ! printf '%s\n' "$mask" > "$q" 2>/dev/null; then log warn "$ifc: could not spread receive work (RPS) over CPUs $cpus"; return 0; fi
+  done
+  echo "$cpus"
+}
+
 # ---------------------------------------------------------------- the work
 # apply_link IFACE WHY: puts one link in its bridge. Returns 1 when something failed.
 apply_link() {
-  local ifc=$1 why=$2 br msg old_addr old_br err
+  local ifc=$1 why=$2 br msg old_addr old_br err rps
   if ! read_conf "$LINK_DIR/$ifc.cfg"; then
     [ "$why" = hotplug ] || log error "$ifc: no saved settings"
     return 1
@@ -284,6 +366,7 @@ apply_link() {
     msg="Could not add $ifc to $br: $err"; log error "$msg"; write_state "$ifc" error "$msg" "${C[ADDRESS]}" "$br"; return 1
   fi
   ip link set dev "$ifc" up
+  rps=$(set_rps "$ifc"); rps=${rps:+, receive work on CPUs $rps}
   if [ "${C[TSO]}" != leave ]; then
     if command -v ethtool >/dev/null; then
       ethtool -K "$ifc" tso "${C[TSO]}" 2>/dev/null || log warn "$ifc: could not turn TSO ${C[TSO]}"
@@ -292,9 +375,9 @@ apply_link() {
     fi
   fi
   case $why in
-    hotplug) log info "$ifc appeared and joined $br" ;;
-    boot) log info "$ifc joined $br at boot" ;;
-    *) log info "$ifc applied: in $br" ;;
+    hotplug) log info "$ifc appeared and joined $br$rps" ;;
+    boot) log info "$ifc joined $br at boot$rps" ;;
+    *) log info "$ifc applied: in $br$rps" ;;
   esac
   write_state "$ifc" ok "In $br" "${C[ADDRESS]}" "$br"
   return 0
@@ -581,14 +664,18 @@ case $cmd in
   check-settings)   # check the plugin's own saved settings; prints what is wrong
     for k in "${GKEYS[@]}"; do G[$k]=${GDEF[$k]}; done; parse_conf "$CFG_FILE" G
     msg=$(gproblem); [ -z "$msg" ] || { echo "$msg"; exit 1; } ;;
+  auto-cpus)   # for tests: the CPUs RPS "auto" picks
+    auto_cpus ;;
+  mask)   # for tests: a CPU list as an rps_cpus mask
+    cpus_mask "${2-}" ;;
   pool)   # for tests/parity.sh: pool ADDRESS/PREFIX, the DHCP pool a server gets when it is left empty
     valid_addr "${2:-}" && [ -n "${2:-}" ] || exit 2
     C[ADDRESS]=$2 C[DHCP_START]='' C[DHCP_END]=''; pool_of ;;
   validate)   # for tests/parity.sh: validate KIND VALUE, exit 0 when valid
     case ${2:-} in
       if) valid_if "${3-}" ;; addr) valid_addr "${3-}" ;; name) valid_name "${3-}" ;; mtu) valid_mtu "${3-}" ;; yesno) yesno "${3-}" ;;
-      ip) valid_ip "${3-}" ;; dhcp) valid_dhcp "${3-}" ;; flow) valid_flow "${3-}" ;;
-      lines) valid_lines "${3-}" ;; *) exit 2 ;;
+      ip) valid_ip "${3-}" ;; dhcp) valid_dhcp "${3-}" ;; flow) valid_flow "${3-}" ;; rps) valid_rps "${3-}" ;;
+      *) exit 2 ;;
     esac; exit $? ;;
   *)
     sed -n '9,17p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;

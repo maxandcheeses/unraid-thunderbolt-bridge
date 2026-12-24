@@ -25,11 +25,12 @@ x'; do same addr "$v"; done
 for v in '' peer 'peer-host' "the other end's box" 'x"y' 'a\b' 'a`b' 'a$b' ' lead' 'trail ' "$(printf 'tab\there')" \
          "$(printf '%081d' 0)" "$(printf '%080d' 0)" 'ünïcode'; do same name "$v"; done
 for v in '' 576 575 1500 9000 65522 65523 0 01500 abc '1500 ' 100000; do same mtu "$v"; done
-for v in '' 99 100 1000 100000 100001 0100 abc '1000 ' 1e3; do same lines "$v"; done
 for v in yes no '' Yes YES 1 'yes ' maybe; do same yesno "$v"; done
 for v in '' 10.255.0.2 0.0.0.0 255.255.255.255 10.255.0.2/24 1.2.3 256.1.1.1 01.2.3.4 ' 1.2.3.4' '1.2.3.4 ' a.b.c.d; do same ip "$v"; done
 for v in off server client '' Server on dhcp 'off '; do same dhcp "$v"; done
 for v in on off leave '' On 1 'on '; do same flow "$v"; done
+for v in '' auto Auto 2 2,3 0,2-5 2-5,8 3-2 '2,' ',2' 2-3-4 a 2.3 ' 2' '2 ' 12345 'auto ' '2
+x'; do same rps "$v"; done
 
 # Both start a link from the same defaults.
 export TBB_CFG_DIR=/tmp/parity
@@ -46,7 +47,7 @@ settings_case() {   # settings_case KEY=VALUE
   if [ "$e" = "$p" ]; then pass=$((pass + 1)); else echo "  FAIL: settings message for $1: engine '$e', PHP '$p'"; failed=$((failed + 1)); fi
 }
 mkdir -p "$TBB_CFG_DIR/links"
-for kv in DEF_BRIDGE=br-tb0 'DEF_BRIDGE=a b' DEF_CREATE=maybe DEF_ADDRESS=1.2.3.4 DEF_FLUSH=1 DEF_TSO=auto DEF_MTU=10 DEF_LISTEN=maybe DEF_DHCP=on FLOW_CONTROL=maybe LOG_LINES=5 NOTIFY=some; do
+for kv in DEF_BRIDGE=br-tb0 'DEF_BRIDGE=a b' DEF_CREATE=maybe DEF_ADDRESS=1.2.3.4 DEF_FLUSH=1 DEF_TSO=auto DEF_MTU=10 DEF_LISTEN=maybe DEF_DHCP=on FLOW_CONTROL=maybe NOTIFY=some; do
   settings_case "$kv"
 done
 rm -f "$TBB_CFG_DIR/thunderbolt-bridge.cfg"

@@ -10,6 +10,7 @@
  *   POST action=apply         ID: apply one link now
  *   POST action=save-settings any subset of DEFAULTS' keys (the plugin's own settings); each validated
  *   POST action=clear-log
+ *   GET  action=diagnostics   {text}: the plain-text report for a support post (include/diagnostics.php)
  * Replies: {...} on success, {"error": "a sentence for people"} with a 4xx/5xx status on failure.
  * POSTs need csrf_token: Unraid's local_prepend.php checks it before this file runs. */
 header('Content-Type: application/json');
@@ -47,6 +48,7 @@ case 'status':
         'unset' => $unset,
         'bridges' => bridges(),
         'conflicts' => conflicts(),
+        'tb_waiting' => tb_waiting_devices(),
         'flow_control' => tb_flow_control(),
         'flow_control_boot' => tb_flow_control_boot(),
         'now_ms' => (int)round(microtime(true) * 1000),   // for the traffic rates the page works out between refreshes
@@ -108,6 +110,11 @@ case 'save-settings':
     write_conf(CFG_FILE, $g, DEFAULTS);
     if (isset($_POST['FLOW_CONTROL']) && !($r = script(['flow-sync']))['ok']) fail($r['output'] ?: 'Could not write ' . MODPROBE_FILE, 500);
     echo json_encode(['ok' => true]);
+    break;
+
+case 'diagnostics':
+    require_once __DIR__ . '/diagnostics.php';
+    echo json_encode(['text' => diagnostics_text()]);
     break;
 
 case 'clear-log':

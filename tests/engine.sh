@@ -287,7 +287,58 @@ check "leave: the file is left as it is" cmp -s "$M" /tmp/tbb/m.before
 echo 'FLOW_CONTROL="sometimes"' > "$G"; "$E" flow-sync
 check "a bad value: the default (leave) is used" cmp -s "$M" /tmp/tbb/m.before
 
-echo "20. remove-udev"
+echo "20. RPS: receive work spread over other CPUs, set again on every hotplug"
+reset; tb thunderbolt0; q=/sys/class/net/thunderbolt0/queues/rx-0/rps_cpus
+link_cfg thunderbolt0 NAME=peer BRIDGE=br-tb0 CREATE=yes ADDRESS=10.255.0.1/24 RPS=
+"$E" apply thunderbolt0
+check "empty: left off" test "$(tr -d '0,' < $q)" = ""
+link_cfg thunderbolt0 NAME=peer BRIDGE=br-tb0 CREATE=yes ADDRESS=10.255.0.1/24 RPS=0
+"$E" apply thunderbolt0
+check "a CPU list: its mask" test "$(tr -d '0,' < $q)" = 1
+check "logged" grep -q "receive work on CPUs 0" "$TBB_LOG"
+ip link del thunderbolt0; tb thunderbolt0; "$E" hotplug thunderbolt0
+check "a new interface gets it again" test "$(tr -d '0,' < $q)" = 1
+check "masks for several groups" test "$("$E" mask 2,3,33)" = "00000002,0000000c"
+# auto on a fake 4+4 hybrid CPU: P-cores 0-3 (2 threads each... here 0/1 and 2/3), E-cores 4-7; the Thunderbolt interrupt on CPU 0
+C=/tmp/tbb/cpu; mkdir -p /tmp/tbb/irq/40 /tmp/tbb/irq/41
+for n in 0 1 2 3 4 5 6 7; do mkdir -p $C/cpu$n/cpufreq $C/cpu$n/topology; echo 1 > $C/cpu$n/online
+  if [ $n -lt 4 ]; then echo 4400000; else echo 3300000; fi > $C/cpu$n/cpufreq/cpuinfo_max_freq
+  if [ $n -lt 4 ]; then echo "$((n / 2 * 2)),$((n / 2 * 2 + 1))"; else echo $n; fi > $C/cpu$n/topology/thread_siblings_list; done
+printf '           CPU0  CPU1\n 40:  500000  0  IR-PCI-MSIX  thunderbolt\n 41:  0  0  IR-PCI-MSIX  thunderbolt\n 50:  9 9 x  eth0\n' > /tmp/tbb/interrupts
+echo 0 > /tmp/tbb/irq/40/effective_affinity_list; echo 5 > /tmp/tbb/irq/41/effective_affinity_list
+a() { TBB_SYSCPU=$C TBB_INTERRUPTS=/tmp/tbb/interrupts TBB_PROCIRQ=/tmp/tbb/irq "$E" auto-cpus; }
+check "auto: the P-cores without the interrupt's core (and its sibling); an idle interrupt doesn't count" test "$(a)" = 2,3
+echo 2 > /tmp/tbb/irq/40/effective_affinity_list; echo 0-3 > $C/cpu0/topology/thread_siblings_list; for n in 1 2 3; do echo 0-3 > $C/cpu$n/topology/thread_siblings_list; done
+check "auto: the busy interrupt's core is every P-core: the other CPUs" test "$(a)" = 4,5,6,7
+printf '           CPU0  CPU1\n 40:  500000  0  IR-PCI-MSIX  thunderbolt\n 41:  400000  0  IR-PCI-MSIX  thunderbolt\n 42:  10000  0  x  thunderbolt\n' > /tmp/tbb/interrupts
+for n in 0 1 2 3; do echo "$((n / 2 * 2)),$((n / 2 * 2 + 1))" > $C/cpu$n/topology/thread_siblings_list; done
+echo 0 > /tmp/tbb/irq/40/effective_affinity_list; echo 1 > /tmp/tbb/irq/41/effective_affinity_list; mkdir -p /tmp/tbb/irq/42; echo 2 > /tmp/tbb/irq/42/effective_affinity_list
+check "auto: a nearly idle Thunderbolt interrupt doesn't count" test "$(a)" = 2,3
+echo 2 > /tmp/tbb/irq/41/effective_affinity_list
+check "auto: both busy interrupts' P-cores taken: the P-cores but the busiest's" test "$(a)" = 2,3
+printf '           CPU0  CPU1\n 40:  2000  0  x  thunderbolt\n 41:  900  0  x  thunderbolt\n 42:  900  0  x  thunderbolt\n' > /tmp/tbb/interrupts
+echo 0 > /tmp/tbb/irq/40/effective_affinity_list; echo 2 > /tmp/tbb/irq/41/effective_affinity_list
+check "auto: no traffic yet (just booted): only the busiest interrupt's core is left out" test "$(a)" = 2,3
+for n in 0 1 2 3; do echo 0-3 > $C/cpu$n/topology/thread_siblings_list; done
+check "auto: no fast core free at all: the slower CPUs" test "$(a)" = 4,5,6,7
+for n in 4 5 6 7; do echo 0 > $C/cpu$n/online; done
+check "auto: nothing free: every CPU" test "$(a)" = 0,1,2,3
+link_cfg thunderbolt0 NAME=peer BRIDGE=br-tb0 CREATE=yes ADDRESS=10.255.0.1/24 RPS=auto
+check "auto applies" "$E" apply thunderbolt0
+check "auto: something set" test -n "$(tr -d '0,' < $q)"
+link_cfg thunderbolt0 NAME=peer BRIDGE=br-tb0 CREATE=yes ADDRESS=10.255.0.1/24 RPS=3-2
+"$E" apply thunderbolt0
+check "a bad list is refused" test "$(state thunderbolt0 RESULT)" = error
+
+echo "21. the log: past its cap the oldest lines go, whole lines only"
+reset; mkdir -p /tmp/tbb "$TBB_CFG_DIR"; for n in $(seq 100); do printf '2026-01-01 00:00:00 info  old line %03d padding padding\n' "$n"; done > "$TBB_LOG"
+echo 'FLOW_CONTROL="off"' > "$TBB_CFG_DIR/thunderbolt-bridge.cfg"; TBB_LOG_MAX=2000 "$E" flow-sync
+check "trimmed under the cap" test "$(stat -c %s "$TBB_LOG")" -le 2000
+check "the newest line kept" grep -q "flow control will be off" "$TBB_LOG"
+check "the oldest lines gone" sh -c "! grep -q 'old line 001' '$TBB_LOG'"
+check "starts at a whole line" sh -c "head -1 '$TBB_LOG' | grep -q '^2026-01-01 00:00:00 info  old line'"
+
+echo "22. remove-udev"
 check "rule removed" sh -c "'$E' remove-udev; [ ! -e '$TBB_RULE' ]"
 
 reset

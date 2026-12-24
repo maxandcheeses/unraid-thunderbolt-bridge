@@ -70,6 +70,24 @@ expect "added by the plugin" "$(jq_ links.0.live.listen.ours <<< "$r")" "true"
 expect "in Interface Extra" "$(grep include_interfaces /boot/config/network-extra.cfg)" 'include_interfaces="br-tb0"'
 expect "a time for the traffic rates" "$(jq_ now_ms <<< "$r" | grep -cE '^[0-9]{13}$')" "1"
 
+echo "diagnostics: a report with each link, without its description or MAC addresses"
+r=$(req GET diagnostics); d=$(jq_ text <<< "$r");
+expect "starts with its title" "$(head -1 <<< "$d")" "=== Thunderbolt Bridge diagnostics ==="
+expect "lists the link" "$(grep -c '^\[thunderbolt0\] ENABLED=yes BRIDGE=br-tb0' <<< "$d")" "1"
+expect "no link description" "$(grep -c 'NAME=' <<< "$d")" "0"
+expect "no MAC address" "$(grep -cE '([0-9a-f]{2}:){5}[0-9a-f]{2}' <<< "$d")" "0"
+expect "ends" "$(tail -1 <<< "$d")" "=== end ==="
+
+echo "a Thunderbolt device waiting for approval is reported; the other computer of a link never is"
+T=/tmp/tbdev; mkdir -p $T/domain0 $T/0-1 $T/0-3 $T/0-0
+echo user > $T/domain0/security
+printf 'DEVTYPE=thunderbolt_xdomain\n' > $T/0-1/uevent; echo peer > $T/0-1/device_name
+printf 'DEVTYPE=thunderbolt_device\n' > $T/0-0/uevent; echo 1 > $T/0-0/authorized
+printf 'DEVTYPE=thunderbolt_device\n' > $T/0-3/uevent; echo 0 > $T/0-3/authorized; echo "Dock" > $T/0-3/device_name; echo "Acme" > $T/0-3/vendor_name
+r=$(TBB_TB_DEVICES=$T req GET status)
+expect "one waiting" "$(jq_ tb_waiting <<< "$r")" '[{"id":"0-3","name":"Dock","vendor":"Acme","security":"user"}]'
+echo 1 > $T/0-3/authorized; r=$(TBB_TB_DEVICES=$T req GET status); expect "approved: no longer listed" "$(jq_ tb_waiting <<< "$r")" "[]"
+
 echo "DHCP server: the card shows it runs, its pool and its leases"
 r=$(req POST save-link ID=thunderbolt0 DHCP=server); expect "ok" "$(jq_ ok <<< "$r")" "true"
 r=$(req GET status)
@@ -106,13 +124,12 @@ expect "saved paused" "$(grep ENABLED /boot/config/plugins/thunderbolt-bridge/li
 r=$(req POST save-link ID=nope NAME=x); expect "unknown link" "$(jq_ error <<< "$r")" "No such link"
 
 echo "Settings: save-settings changes what new links start from, not existing links"
-r=$(req POST save-settings DEF_BRIDGE=br-tb1 DEF_ADDRESS=10.66.0.1/24 NOTIFY=all LOG_LINES=500); expect "ok" "$(jq_ ok <<< "$r")" "true"
+r=$(req POST save-settings DEF_BRIDGE=br-tb1 DEF_ADDRESS=10.66.0.1/24 NOTIFY=all); expect "ok" "$(jq_ ok <<< "$r")" "true"
 r=$(req GET status)
 expect "new default bridge" "$(jq_ defaults.BRIDGE <<< "$r")" "br-tb1"
 expect "new default address" "$(jq_ defaults.ADDRESS <<< "$r")" "10.66.0.1/24"
 expect "saved notifications" "$(jq_ settings.NOTIFY <<< "$r")" "all"
 expect "the existing link keeps its bridge" "$(jq_ links.0.cfg.BRIDGE <<< "$r")" "br-tb0"
-r=$(req POST save-settings LOG_LINES=5); expect "bad log length refused" "$(jq_ error <<< "$r")" "Invalid log length '5': use 100 to 100000 lines"
 r=$(req POST save-settings DEF_ADDRESS=10.66.0.1); expect "bad default address refused" "$(jq_ error <<< "$r")" "Invalid default bridge address '10.66.0.1': use an IPv4 address with its prefix, e.g. 10.255.0.1/24"
 r=$(req POST save-settings FLOW_CONTROL=off); expect "flow control off" "$(jq_ ok <<< "$r")" "true"
 expect "written for the next boot" "$(grep -v '^#' /boot/config/modprobe.d/thunderbolt_net.conf)" "options thunderbolt_net e2e=0"
