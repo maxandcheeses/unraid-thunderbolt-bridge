@@ -15,7 +15,7 @@ start even while the cable is unplugged.
 
 ## What a link does
 
-For each link, set under **Settings, User Utilities, Thunderbolt Bridge**:
+For each link, set in the **Thunderbolt Bridge** tab of **Settings, Network Settings**:
 
 | Setting | What happens | Default |
 |---|---|---|

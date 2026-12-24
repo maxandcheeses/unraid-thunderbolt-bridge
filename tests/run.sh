@@ -4,7 +4,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 IMAGE=thunderbolt-bridge-test
-docker build -q -t "$IMAGE" - >/dev/null <<'EOF'
+# A rebuild needs Docker Hub; when it can't be reached (or rate-limits), an image built earlier is used.
+docker build -q -t "$IMAGE" - >/dev/null <<'EOF' || docker image inspect "$IMAGE" >/dev/null
 FROM debian:13-slim
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends iproute2 ethtool php-cli util-linux >/dev/null && rm -rf /var/lib/apt/lists/*
 EOF

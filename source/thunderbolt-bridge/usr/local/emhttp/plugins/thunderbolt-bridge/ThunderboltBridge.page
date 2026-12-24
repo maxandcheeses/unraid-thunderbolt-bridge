@@ -1,11 +1,13 @@
-Menu="Utilities"
+Menu="NetworkSettings"
 Title="Thunderbolt Bridge"
-Icon="bolt"
+Tag="fa-bolt"
 Markdown="false"
 ---
 <?php
-/* Settings -> User Utilities -> Thunderbolt Bridge. One card per Thunderbolt link, an editor attached under the card
- * it edits, and the log. Built from the Unraid plugin style guide's kit (css/, js/, include/). */
+/* Settings -> Network Settings -> Thunderbolt Bridge tab (Menu="NetworkSettings" without a rank: Unraid sorts ranked
+ * tabs first, then the rest by page name, so this one comes last). Network Settings is one page with every tab in it, so this shares the DOM with Unraid's own
+ * interface forms: everything stays inside #thunderbolt-bridge. One card per Thunderbolt link, an editor attached
+ * under the card it edits, and the log. Built from the Unraid plugin style guide's kit (css/, js/, include/). */
 $tbbCsrf = $var['csrf_token'] ?? '';
 ?>
 <link type="text/css" rel="stylesheet" href="<?autov('/plugins/thunderbolt-bridge/css/unraid-plugin.css')?>">
@@ -308,7 +310,9 @@ $tbbCsrf = $var['csrf_token'] ?? '';
   };
 
   // ---------------------------------------------------------------- refresh
-  // Every 10 s while the page is visible: links come and go with the cable. The editor is never redrawn or moved.
+  // Every 10 s while this tab is the one showing, and straight away when it is switched to: links come and go with
+  // the cable. The other tabs of Network Settings are on the same page, so a hidden tab (offsetParent null, its
+  // panel is display:none) doesn't poll. The editor is never redrawn.
   function render() {
     drawConflict();
     drawItems();
@@ -320,7 +324,12 @@ $tbbCsrf = $var['csrf_token'] ?? '';
   function refresh() {
     return ui.api('status', null, true).then(function (s) { state = s; render(); }).catch(function (e) { $('#tbb-log').textContent = 'Could not load: ' + e.message; });
   }
+  var last = Date.now(), shown = root.offsetParent !== null;
   refresh();
-  setInterval(function () { if (!document.hidden) refresh(); }, 10000);
+  setInterval(function () {
+    var vis = !document.hidden && root.offsetParent !== null;
+    if (vis && (!shown || Date.now() - last >= 10000)) { last = Date.now(); refresh(); }
+    shown = vis;
+  }, 1000);
 })();
 </script>

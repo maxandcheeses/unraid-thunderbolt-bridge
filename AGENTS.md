@@ -10,7 +10,8 @@ does for users.
 thunderbolt-bridge.plg       manifest: version, pkgURL, pkgMD5, CHANGES, install and remove scripts
 build.sh                     packages source/thunderbolt-bridge/ into thunderbolt-bridge-<version>-noarch.txz
 source/thunderbolt-bridge/usr/local/emhttp/plugins/thunderbolt-bridge/
-  ThunderboltBridge.page     Settings -> User Utilities page; URL /Settings/ThunderboltBridge
+  ThunderboltBridge.page     a tab of Settings -> Network Settings (Menu="NetworkSettings", no rank: last tab); that page holds
+                             every tab at once, so keep everything scoped and poll only while the tab is showing
   include/common.php         paths, defaults, config reader/writer, validators, live facts from sysfs
   include/exec.php           JSON backend for the page
   scripts/thunderbolt-bridge the engine (bash): apply, hotplug (udev), boot (.plg), remove-udev, check
