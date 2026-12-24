@@ -1,0 +1,64 @@
+<?xml version="1.0" standalone="yes"?>
+
+<!DOCTYPE PLUGIN [
+<!ENTITY name      "thunderbolt-bridge">
+<!ENTITY author    "Maxwell Luong">
+<!ENTITY version   "2026.12.23">
+<!ENTITY pluginURL "https://raw.githubusercontent.com/maxandcheeses/unraid-thunderbolt-bridge/main/thunderbolt-bridge.plg">
+<!-- The .txz is attached as a GitHub Release asset (tag vVERSION), not committed to main. -->
+<!ENTITY pkgURL    "https://github.com/maxandcheeses/unraid-thunderbolt-bridge/releases/download/v&version;/&name;-&version;-noarch.txz">
+<!ENTITY pkgMD5    "">
+]>
+
+<PLUGIN name="&name;" author="&author;" version="&version;" pluginURL="&pluginURL;" launch="Settings/ThunderboltBridge" icon="bolt" min="7.0.0">
+
+  <CHANGES>
+###2026.12.23
+- First release. Puts a Thunderbolt network interface into a bridge, and puts
+  it back whenever the cable is reconnected or the machine at the other end
+  restarts, so VMs on the bridge keep reaching that machine.
+- One card per link under Settings, User Utilities, Thunderbolt Bridge: the
+  machine at the other end, the link speed, the bridge and its address, and
+  what the plugin last did. Apply now, Edit and Delete.
+- Creates the bridge at boot, before VMs start, and sets this server's
+  address on it: br-tb0 and 10.255.0.1/24 unless you choose others. Removes
+  the interface's own addresses, turns TCP segmentation offload off and can
+  set the MTU. Each of these is a setting per link.
+- Settings: what new links start from, Unraid notifications (when a link
+  can't be put back, on every change, or never) and how much log is kept.
+- Warns when another plugin that manages Thunderbolt links is installed.
+- Command line: thunderbolt-bridge apply [interface].
+  </CHANGES>
+
+  <FILE Name="/boot/config/plugins/&name;/&name;-&version;-noarch.txz" Min="7.0.0">
+    <URL>&pkgURL;</URL>
+    <MD5>&pkgMD5;</MD5>
+  </FILE>
+
+  <FILE Run="/bin/bash">
+    <INLINE>
+# Remove older package versions left on the flash drive.
+find /boot/config/plugins/&name; -maxdepth 1 -name '&name;-*-noarch.txz' ! -name '&name;-&version;-noarch.txz' -delete
+
+upgradepkg --install-new --reinstall /boot/config/plugins/&name;/&name;-&version;-noarch.txz
+ln -sf /usr/local/emhttp/plugins/&name;/scripts/&name; /usr/local/sbin/&name;
+mkdir -p /boot/config/plugins/&name;/links
+
+# Install the udev rule and apply every enabled link: at boot this runs before the array (and its VMs) start.
+/usr/local/emhttp/plugins/&name;/scripts/&name; boot || echo "Some links could not be applied: see Settings, User Utilities, Thunderbolt Bridge"
+echo "&name; &version; installed - set up links in Settings, User Utilities, Thunderbolt Bridge"
+    </INLINE>
+  </FILE>
+
+  <FILE Run="/bin/bash" Method="remove">
+    <INLINE>
+/usr/local/emhttp/plugins/&name;/scripts/&name; remove-udev || true
+removepkg &name;-&version;-noarch || true
+rm -f /usr/local/sbin/&name; /boot/config/plugins/&name;/*.txz
+# Links are left as they are now, and their settings are kept so a reinstall picks them up. Delete them with:
+#   rm -rf /boot/config/plugins/&name;
+echo "&name; removed (links left as they are; settings kept in /boot/config/plugins/&name;/links)"
+    </INLINE>
+  </FILE>
+
+</PLUGIN>

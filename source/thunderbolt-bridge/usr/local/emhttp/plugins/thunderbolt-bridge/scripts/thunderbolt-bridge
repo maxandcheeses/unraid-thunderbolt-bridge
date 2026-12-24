@@ -1,0 +1,300 @@
+#!/bin/bash
+# thunderbolt-bridge: keeps Thunderbolt network links in their bridges.
+#
+# When a Thunderbolt cable is unplugged, or the machine at the other end reboots, the kernel deletes the
+# Thunderbolt network interface (thunderbolt0, ...), which also takes it out of its bridge. When the link comes
+# back the new interface is down and in no bridge. udev runs "thunderbolt-bridge hotplug <interface>" every time
+# one appears, and this puts it back, with the settings saved for it on the page.
+#
+# Usage:
+#   thunderbolt-bridge apply [INTERFACE]   apply one link's settings now, or every enabled link's
+#   thunderbolt-bridge hotplug INTERFACE   what udev runs when a Thunderbolt network interface appears
+#   thunderbolt-bridge boot                install the udev rule and apply every enabled link (run by the .plg)
+#   thunderbolt-bridge remove-udev         remove the udev rule (run when the plugin is removed)
+#   thunderbolt-bridge check INTERFACE     check a link's saved settings; prints what is wrong
+#
+# Settings: one file per link, /boot/config/plugins/thunderbolt-bridge/links/<interface>.cfg, and the plugin's own
+# settings in thunderbolt-bridge.cfg (the defaults new links start from, the log, notifications). KEY="value" lines,
+# parsed, never sourced. The validators below must match include/common.php exactly (tests/parity.sh).
+set -uo pipefail
+export PATH=/usr/local/sbin:/usr/sbin:/sbin:/usr/local/bin:/usr/bin:/bin
+
+PLUGIN=thunderbolt-bridge
+CFG_DIR=${TBB_CFG_DIR:-/boot/config/plugins/$PLUGIN}   # TBB_* overrides are for the tests
+LINK_DIR=$CFG_DIR/links
+RUN_DIR=${TBB_RUN_DIR:-/var/run/$PLUGIN}
+LOG=${TBB_LOG:-/var/log/$PLUGIN.log}
+RULE=${TBB_RULE:-/etc/udev/rules.d/90-thunderbolt-bridge.rules}
+SELF=/usr/local/emhttp/plugins/$PLUGIN/scripts/$PLUGIN
+CFG_FILE=$CFG_DIR/$PLUGIN.cfg
+NOTIFY_CMD=${TBB_NOTIFY:-/usr/local/emhttp/webGui/scripts/notify}
+
+# The plugin's own settings. The defaults here and in include/common.php must match (tests/parity.sh).
+GKEYS=(DEF_BRIDGE DEF_CREATE DEF_ADDRESS DEF_FLUSH DEF_TSO DEF_MTU LOG_LINES NOTIFY)
+declare -A GDEF=([DEF_BRIDGE]=br-tb0 [DEF_CREATE]=yes [DEF_ADDRESS]=10.255.0.1/24 [DEF_FLUSH]=yes [DEF_TSO]=off
+                 [DEF_MTU]='' [LOG_LINES]=1000 [NOTIFY]=errors)
+# One link. Keys a link file leaves out come from the DEF_* settings above.
+KEYS=(NAME ENABLED BRIDGE CREATE ADDRESS FLUSH TSO MTU)
+declare -A DEF=([NAME]='' [ENABLED]=yes [BRIDGE]='' [CREATE]='' [ADDRESS]='' [FLUSH]='' [TSO]='' [MTU]='')
+
+# ---------------------------------------------------------------- validators (same as include/common.php)
+RE_IF='^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$'
+RE_OCTET='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+RE_ADDR="^($RE_OCTET\\.){3}$RE_OCTET/([0-9]|[12][0-9]|3[0-2])\$"
+RE_BADNAME='[[:cntrl:]"\`$]'
+MTU_MIN=576 MTU_MAX=65522   # thunderbolt-net's largest MTU
+
+valid_if() { [[ $1 =~ $RE_IF ]]; }
+valid_addr() { [[ -z $1 || $1 =~ $RE_ADDR ]]; }
+valid_name() { [[ ${#1} -le 80 && ! $1 =~ $RE_BADNAME && $1 == "${1#[[:space:]]}" && $1 == "${1%[[:space:]]}" ]]; }
+valid_mtu() { [[ -z $1 ]] || { [[ $1 =~ ^[0-9]{1,5}$ ]] && ((10#$1 >= MTU_MIN && 10#$1 <= MTU_MAX)); }; }
+LOG_MIN=100 LOG_MAX=100000
+valid_lines() { [[ $1 =~ ^[0-9]{1,6}$ ]] && ((10#$1 >= LOG_MIN && 10#$1 <= LOG_MAX)); }
+yesno() { [[ $1 == yes || $1 == no ]]; }
+valid_tso() { [[ $1 == off || $1 == on || $1 == leave ]]; }
+valid_notify() { [[ $1 == no || $1 == errors || $1 == all ]]; }
+
+# Prints what is wrong with the loaded plugin settings (G). Same wording as settings_problem() in PHP.
+gproblem() {
+  valid_if "${G[DEF_BRIDGE]}" || { echo "Invalid default bridge '${G[DEF_BRIDGE]}'"; return; }
+  yesno "${G[DEF_CREATE]}" || { echo 'Invalid default create bridge value'; return; }
+  valid_addr "${G[DEF_ADDRESS]}" || { echo "Invalid default bridge address '${G[DEF_ADDRESS]}': use an IPv4 address with its prefix, e.g. 10.255.0.1/24"; return; }
+  yesno "${G[DEF_FLUSH]}" || { echo 'Invalid default remove addresses value'; return; }
+  valid_tso "${G[DEF_TSO]}" || { echo 'Invalid default TSO value'; return; }
+  valid_mtu "${G[DEF_MTU]}" || { echo "Invalid default MTU '${G[DEF_MTU]}': leave it empty, or use $MTU_MIN to $MTU_MAX"; return; }
+  valid_lines "${G[LOG_LINES]}" || { echo "Invalid log length '${G[LOG_LINES]}': use $LOG_MIN to $LOG_MAX lines"; return; }
+  valid_notify "${G[NOTIFY]}" || { echo 'Invalid notifications value'; return; }
+}
+
+# Prints what is wrong with the loaded settings (C), nothing if they are fine. Same wording as link_problem() in PHP.
+problem() {
+  local ifc=$1
+  valid_if "$ifc" || { echo "Invalid interface name '$ifc'"; return; }
+  valid_name "${C[NAME]}" || { echo 'Invalid description: up to 80 characters, without quotes, \, ` or $'; return; }
+  [[ ${C[ENABLED]} == yes || ${C[ENABLED]} == no ]] || { echo 'Invalid enabled value'; return; }
+  valid_if "${C[BRIDGE]}" || { echo "Invalid bridge name '${C[BRIDGE]}'"; return; }
+  [[ ${C[BRIDGE]} != "$ifc" ]] || { echo 'The bridge must be a different interface from the Thunderbolt one'; return; }
+  yesno "${C[CREATE]}" || { echo 'Invalid create bridge value'; return; }
+  valid_addr "${C[ADDRESS]}" || { echo "Invalid bridge address '${C[ADDRESS]}': use an IPv4 address with its prefix, e.g. 10.255.0.1/24"; return; }
+  yesno "${C[FLUSH]}" || { echo 'Invalid remove addresses value'; return; }
+  valid_tso "${C[TSO]}" || { echo 'Invalid TSO value'; return; }
+  valid_mtu "${C[MTU]}" || { echo "Invalid MTU '${C[MTU]}': leave it empty, or use $MTU_MIN to $MTU_MAX"; return; }
+}
+
+# ---------------------------------------------------------------- config and state
+declare -A C G
+parse_conf() {   # parse_conf FILE ARRAY: sets ARRAY[KEY] for each KEY="value" line whose key ARRAY already has
+  local line k v
+  local -n into=$2
+  [ -f "$1" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ $line =~ ^[[:space:]]*([A-Z_]+)=\"(.*)\"[[:space:]]*$ ]] || continue
+    k=${BASH_REMATCH[1]} v=${BASH_REMATCH[2]}
+    # shellcheck disable=SC2004  # an associative array: the key needs its $
+    [[ -v into[$k] ]] && into[$k]=$v
+  done < "$1"
+  return 0
+}
+# The plugin's settings into G. A bad saved value falls back to its default (and is logged) rather than stopping
+# links from being applied.
+read_global() {
+  local k msg
+  for k in "${GKEYS[@]}"; do G[$k]=${GDEF[$k]}; done
+  parse_conf "$CFG_FILE" G || return 0
+  msg=$(gproblem)
+  if [ -n "$msg" ]; then
+    for k in "${GKEYS[@]}"; do G[$k]=${GDEF[$k]}; done
+    log error "$msg; using the default settings until it is fixed"
+  fi
+}
+read_conf() {   # read_conf FILE: fills C from the defaults (the DEF_* settings), then the file's known keys
+  local k
+  for k in "${KEYS[@]}"; do C[$k]=${DEF[$k]}; done
+  C[BRIDGE]=${G[DEF_BRIDGE]} C[CREATE]=${G[DEF_CREATE]} C[ADDRESS]=${G[DEF_ADDRESS]}
+  C[FLUSH]=${G[DEF_FLUSH]} C[TSO]=${G[DEF_TSO]} C[MTU]=${G[DEF_MTU]}
+  parse_conf "$1" C
+}
+
+# What the last apply did, for the page: RAM only, gone after a reboot.
+write_state() {   # write_state IFACE RESULT MESSAGE [APPLIED_ADDRESS APPLIED_BRIDGE]
+  mkdir -p "$RUN_DIR"
+  local f=$RUN_DIR/$1.state
+  printf 'TIME="%s"\nRESULT="%s"\nMESSAGE="%s"\nADDRESS="%s"\nBRIDGE="%s"\n' \
+    "$(date +%s)" "$2" "${3//\"/\'}" "${4:-}" "${5:-}" > "$f.tmp" && mv -f "$f.tmp" "$f"
+}
+state_get() {   # state_get IFACE KEY
+  local f=$RUN_DIR/$1.state line
+  [ -f "$f" ] || return 0
+  while IFS= read -r line; do
+    [[ $line =~ ^$2=\"(.*)\"$ ]] && { echo "${BASH_REMATCH[1]}"; return 0; }
+  done < "$f"
+}
+
+log() {   # log LEVEL MESSAGE
+  mkdir -p "$(dirname "$LOG")"
+  printf '%s %-5s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" "$2" >> "$LOG"
+  logger -t "$PLUGIN" -- "$2" 2>/dev/null || true
+  local keep=${G[LOG_LINES]:-${GDEF[LOG_LINES]}}
+  if [ "$(wc -l < "$LOG")" -gt $((keep + 200)) ]; then
+    tail -n "$keep" "$LOG" > "$LOG.tmp" && mv -f "$LOG.tmp" "$LOG"
+  fi
+  # Unraid's own notifications reach the browser, email and agents the user set up.
+  if [ -x "$NOTIFY_CMD" ] && { [ "${G[NOTIFY]:-}" = all ] || { [ "${G[NOTIFY]:-}" = errors ] && [ "$1" = error ]; }; }; then
+    "$NOTIFY_CMD" -e "Thunderbolt Bridge" -s "Thunderbolt Bridge" -d "$2" -i "$([ "$1" = error ] && echo alert || echo normal)" >/dev/null 2>&1 || true
+  fi
+}
+
+exists() { [ -e "/sys/class/net/$1" ]; }
+is_bridge() { [ -d "/sys/class/net/$1/bridge" ]; }
+
+# ---------------------------------------------------------------- the work
+# apply_link IFACE WHY: puts one link in its bridge. Returns 1 when something failed.
+apply_link() {
+  local ifc=$1 why=$2 br msg old_addr old_br err
+  if ! read_conf "$LINK_DIR/$ifc.cfg"; then
+    [ "$why" = hotplug ] || log error "$ifc: no saved settings"
+    return 1
+  fi
+  msg=$(problem "$ifc")
+  if [ -n "$msg" ]; then log error "$ifc: $msg"; write_state "$ifc" error "$msg"; return 1; fi
+  if [ "${C[ENABLED]}" != yes ]; then
+    [ "$why" = hotplug ] && log info "$ifc appeared; its link is paused, so it was left alone"
+    write_state "$ifc" paused "Paused: left as it is"
+    return 0
+  fi
+  br=${C[BRIDGE]}
+
+  if ! exists "$br"; then
+    if [ "${C[CREATE]}" != yes ]; then
+      msg="Bridge $br does not exist. Create it in Settings, Network Settings, or set Create the bridge to Yes"
+      log error "$ifc: $msg"; write_state "$ifc" error "$msg"; return 1
+    fi
+    if ! err=$(ip link add name "$br" type bridge 2>&1); then
+      msg="Could not create bridge $br: $err"; log error "$ifc: $msg"; write_state "$ifc" error "$msg"; return 1
+    fi
+    log info "created bridge $br"
+  elif ! is_bridge "$br"; then
+    msg="$br is not a bridge"; log error "$ifc: $msg"; write_state "$ifc" error "$msg"; return 1
+  fi
+  ip link set dev "$br" up
+
+  # The address belongs to the bridge. When the settings name a new one, take off the one applied before. An empty
+  # address leaves the bridge's addresses alone, including one applied before.
+  old_addr=$(state_get "$ifc" ADDRESS) old_br=$(state_get "$ifc" BRIDGE)
+  if [ -n "$old_addr" ] && [ -n "${C[ADDRESS]}" ] && { [ "$old_addr" != "${C[ADDRESS]}" ] || [ "$old_br" != "$br" ]; } && exists "${old_br:-$br}"; then
+    ip -4 addr del "$old_addr" dev "${old_br:-$br}" 2>/dev/null && log info "removed $old_addr from ${old_br:-$br}"
+  fi
+  if [ -n "${C[ADDRESS]}" ] && ! err=$(ip -4 addr replace "${C[ADDRESS]}" dev "$br" 2>&1); then
+    msg="Could not set ${C[ADDRESS]} on $br: $err"; log error "$ifc: $msg"; write_state "$ifc" error "$msg"; return 1
+  fi
+
+  if ! exists "$ifc"; then
+    [ "$why" = hotplug ] || log info "$ifc is not connected; it joins $br when it appears"
+    write_state "$ifc" waiting "Not connected: joins $br when the link comes up" "${C[ADDRESS]}" "$br"
+    return 0
+  fi
+  if is_bridge "$ifc"; then
+    msg="$ifc is a bridge, not a Thunderbolt interface"; log error "$msg"; write_state "$ifc" error "$msg"; return 1
+  fi
+
+  # A bridge port should have no IPv4 address of its own: replies would leave through the wrong interface.
+  if [ -n "$(ip -4 -o addr show dev "$ifc" 2>/dev/null)" ]; then
+    if [ "${C[FLUSH]}" = yes ]; then
+      ip -4 addr flush dev "$ifc" && log info "removed the IPv4 addresses from $ifc (it is a bridge port)"
+    else
+      log warn "$ifc has its own IPv4 address; left there, as its link says"
+    fi
+  fi
+  if [ -n "${C[MTU]}" ] && ! err=$(ip link set dev "$ifc" mtu "${C[MTU]}" 2>&1); then
+    log warn "$ifc: could not set MTU ${C[MTU]}: $err"
+  fi
+  if ! err=$(ip link set dev "$ifc" master "$br" 2>&1); then
+    msg="Could not add $ifc to $br: $err"; log error "$msg"; write_state "$ifc" error "$msg" "${C[ADDRESS]}" "$br"; return 1
+  fi
+  ip link set dev "$ifc" up
+  if [ "${C[TSO]}" != leave ]; then
+    if command -v ethtool >/dev/null; then
+      ethtool -K "$ifc" tso "${C[TSO]}" 2>/dev/null || log warn "$ifc: could not turn TSO ${C[TSO]}"
+    else
+      log warn "ethtool not found: TSO on $ifc left as it is"
+    fi
+  fi
+  case $why in
+    hotplug) log info "$ifc appeared and joined $br" ;;
+    boot) log info "$ifc joined $br at boot" ;;
+    *) log info "$ifc applied: in $br" ;;
+  esac
+  write_state "$ifc" ok "In $br" "${C[ADDRESS]}" "$br"
+  return 0
+}
+
+link_ids() {
+  local f n
+  for f in "$LINK_DIR"/*.cfg; do
+    [ -f "$f" ] || continue
+    n=$(basename "$f" .cfg)
+    valid_if "$n" && echo "$n"
+  done
+}
+
+with_lock() {   # one change at a time: udev and the page may both run this at once
+  mkdir -p "$RUN_DIR"
+  exec 9> "$RUN_DIR/lock"
+  flock -w 20 9 || { log error "another run did not finish in 20 seconds"; exit 1; }
+}
+
+install_udev() {
+  mkdir -p "$(dirname "$RULE")"
+  cat > "$RULE.tmp" <<EOF
+# thunderbolt-bridge: put a Thunderbolt network interface back in its bridge whenever it appears.
+# \$name is the interface's name after any rename. Interfaces without saved settings are left alone.
+ACTION=="add", SUBSYSTEM=="net", DRIVERS=="thunderbolt-net", RUN+="$SELF hotplug \$name"
+EOF
+  mv -f "$RULE.tmp" "$RULE"
+  udevadm control --reload 2>/dev/null || true
+}
+
+# ---------------------------------------------------------------- commands
+cmd=${1:-}
+case $cmd in check-settings|validate) ;; *) read_global ;; esac
+case $cmd in
+  apply)
+    with_lock
+    rc=0
+    if [ -n "${2:-}" ]; then
+      valid_if "$2" || { echo "Invalid interface name '$2'" >&2; exit 2; }
+      apply_link "$2" manual || rc=1
+    else
+      for i in $(link_ids); do apply_link "$i" manual || rc=1; done
+    fi
+    exit $rc ;;
+  hotplug)
+    valid_if "${2:-}" || exit 0
+    [ -f "$LINK_DIR/$2.cfg" ] || { log info "${2} appeared; no link is set up for it, so it was left alone"; exit 0; }
+    with_lock
+    apply_link "$2" hotplug; exit $? ;;
+  boot)
+    install_udev
+    with_lock
+    rc=0
+    for i in $(link_ids); do apply_link "$i" boot || rc=1; done
+    exit $rc ;;
+  remove-udev)
+    rm -f "$RULE"; udevadm control --reload 2>/dev/null || true ;;
+  check)
+    valid_if "${2:-}" || { echo "Invalid interface name '${2:-}'"; exit 1; }
+    read_conf "$LINK_DIR/$2.cfg" || { echo "No saved settings for $2"; exit 1; }
+    msg=$(problem "$2"); [ -z "$msg" ] || { echo "$msg"; exit 1; } ;;
+  defaults)   # for tests/parity.sh: what a new link starts from, one KEY="value" per line
+    read_conf /dev/null; for k in "${KEYS[@]}"; do printf '%s="%s"\n' "$k" "${C[$k]}"; done ;;
+  check-settings)   # check the plugin's own saved settings; prints what is wrong
+    for k in "${GKEYS[@]}"; do G[$k]=${GDEF[$k]}; done; parse_conf "$CFG_FILE" G
+    msg=$(gproblem); [ -z "$msg" ] || { echo "$msg"; exit 1; } ;;
+  validate)   # for tests/parity.sh: validate KIND VALUE, exit 0 when valid
+    case ${2:-} in
+      if) valid_if "${3-}" ;; addr) valid_addr "${3-}" ;; name) valid_name "${3-}" ;; mtu) valid_mtu "${3-}" ;;
+      lines) valid_lines "${3-}" ;; *) exit 2 ;;
+    esac; exit $? ;;
+  *)
+    sed -n '9,15p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac

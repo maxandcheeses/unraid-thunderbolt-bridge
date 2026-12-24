@@ -1,0 +1,27 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: shellcheck -s bash build.sh tests/*.sh source/thunderbolt-bridge/usr/local/emhttp/plugins/thunderbolt-bridge/scripts/thunderbolt-bridge
+      - name: Page script parses
+        run: |
+          python3 - > /tmp/page.js <<'PY'
+          import re; s = open('source/thunderbolt-bridge/usr/local/emhttp/plugins/thunderbolt-bridge/ThunderboltBridge.page').read()
+          print(re.findall(r'<script>(.*?)</script>', s, re.S)[0].replace('<?= json_encode($tbbCsrf) ?>', '""'))
+          PY
+          node --check /tmp/page.js
+          node --check source/thunderbolt-bridge/usr/local/emhttp/plugins/thunderbolt-bridge/js/unraid-plugin.js
+      - name: Versions agree
+        run: .github/scripts/check-version.sh
+      - name: Build (also checks the .plg is well-formed XML)
+        run: ./build.sh
+      - name: Tests (engine, parity, backend; in a container)
+        run: tests/run.sh

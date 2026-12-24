@@ -1,0 +1,326 @@
+Menu="Utilities"
+Title="Thunderbolt Bridge"
+Icon="bolt"
+Markdown="false"
+---
+<?php
+/* Settings -> User Utilities -> Thunderbolt Bridge. One card per Thunderbolt link, an editor attached under the card
+ * it edits, and the log. Built from the Unraid plugin style guide's kit (css/, js/, include/). */
+$tbbCsrf = $var['csrf_token'] ?? '';
+?>
+<link type="text/css" rel="stylesheet" href="<?autov('/plugins/thunderbolt-bridge/css/unraid-plugin.css')?>">
+<script src="<?autov('/plugins/thunderbolt-bridge/js/unraid-plugin.js')?>"></script>
+
+<div id="thunderbolt-bridge">
+<div id="tbb-conflict"></div>
+<div class="tbb-section tbb-head" style="border-top:0;margin-top:0"><span class="tbb-grow">Links</span><input type="button" id="tbb-add" value="Add link"></div>
+<div class="tbb-intro">Each link puts a Thunderbolt network interface into a bridge, and puts it back whenever the cable is
+  reconnected or the machine at the other end restarts. VMs on the bridge reach that machine over the cable.</div>
+<div id="tbb-items"></div>
+
+<form id="tbb-editor" class="tbb-editor" onsubmit="return false">
+<div class="tbb-section" id="tbb-editor-title">Add link</div>
+<input type="hidden" name="NEW"><input type="hidden" name="ID">
+<dl><dt>Thunderbolt interface:</dt><dd><span class="tbb-row"><select id="tbb-iface"></select>
+  <input type="text" id="tbb-iface-custom" maxlength="15" spellcheck="false" placeholder="e.g. thunderbolt1" style="display:none"></span>
+  <span class="tbb-help" id="tbb-iface-help"></span></dd></dl>
+<dl><dt>Description:</dt><dd><input type="text" name="NAME" class="tbb-wide" maxlength="80" placeholder="e.g. the machine at the other end">
+  <span class="tbb-help">shown on the card; up to 80 characters, not " \ ` or $</span></dd></dl>
+<dl><dt>Enabled:</dt><dd><select name="ENABLED"><option value="yes">Yes</option><option value="no">No (paused: the link is left as it is)</option></select></dd></dl>
+<dl><dt>Bridge:</dt><dd><span class="tbb-row"><select id="tbb-bridge"></select>
+  <input type="text" id="tbb-bridge-custom" maxlength="15" spellcheck="false" placeholder="e.g. br-tb0" style="display:none"></span>
+  <span class="tbb-help">the bridge the interface joins; give VMs a network interface on this bridge</span></dd></dl>
+<dl><dt>Create the bridge:</dt><dd><select name="CREATE"><option value="yes">Yes, when it is missing</option><option value="no">No (it is set up in Network Settings)</option></select>
+  <span class="tbb-help">created at boot, before VMs start, even while the cable is unplugged</span></dd></dl>
+<dl><dt>Bridge address:</dt><dd><input type="text" name="ADDRESS" maxlength="18" spellcheck="false" placeholder="e.g. 10.255.0.1/24">
+  <span class="tbb-help">this server's address on the link, with its prefix; empty = leave the bridge's addresses alone</span></dd></dl>
+<details class="tbb-adv" id="tbb-adv"><summary>Advanced</summary>
+<dl><dt>The interface's own addresses:</dt><dd><select name="FLUSH"><option value="yes">Remove them (recommended)</option><option value="no">Keep them</option></select>
+  <span class="tbb-help">an address on the Thunderbolt interface itself makes replies leave the wrong way once it is in the bridge</span></dd></dl>
+<dl><dt>TCP segmentation offload:</dt><dd><select name="TSO"><option value="off">Off (recommended when bridged)</option><option value="on">On</option><option value="leave">Leave as the driver sets it</option></select>
+  <span class="tbb-help">with it on, bridged TCP over Thunderbolt can slow to about 1 MB/s</span></dd></dl>
+<dl><dt>MTU:</dt><dd><input type="text" name="MTU" inputmode="numeric" maxlength="5" placeholder="e.g. 9000">
+  <span class="tbb-help">empty = leave as the driver sets it (1500); 576 to 65522; both ends must match</span></dd></dl>
+</details>
+<dl><dt>&nbsp;</dt><dd><div class="tbb-buttons"><input type="button" id="tbb-save" value="Save and apply"><input type="button" id="tbb-cancel" value="Cancel">
+  <span id="tbb-saved" class="tbb-sub"></span></div></dd></dl>
+</form>
+<div id="tbb-items-after"></div>
+
+<div class="tbb-section tbb-head tbb-coll" id="tbb-set-head" role="button" tabindex="0" aria-expanded="false" aria-controls="tbb-settings">
+  <span class="tbb-grow"><i class="fa fa-chevron-right tbb-chev"></i> Settings</span></div>
+<div id="tbb-settings" class="tbb-setbody" hidden>
+<div class="tbb-section tbb-head"><span class="tbb-grow">New links</span></div>
+<div class="tbb-intro">What Add link fills in. Links already set up keep their own settings: edit them to change them.</div>
+<dl><dt>Bridge:</dt><dd><input type="text" id="tbb-d-bridge" maxlength="15" spellcheck="false" placeholder="e.g. br-tb0">
+  <span class="tbb-help">the bridge a new link joins</span></dd></dl>
+<dl><dt>Create the bridge:</dt><dd><select id="tbb-d-create"><option value="yes">Yes, when it is missing</option><option value="no">No (it is set up in Network Settings)</option></select></dd></dl>
+<dl><dt>Bridge address:</dt><dd><input type="text" id="tbb-d-address" maxlength="18" spellcheck="false" placeholder="e.g. 10.255.0.1/24">
+  <span class="tbb-help">with its prefix; empty = new links leave the bridge's addresses alone. When another link on a different bridge already has it, Add link offers the next range (10.255.1.1/24, ...)</span></dd></dl>
+<dl><dt>The interface's own addresses:</dt><dd><select id="tbb-d-flush"><option value="yes">Remove them (recommended)</option><option value="no">Keep them</option></select></dd></dl>
+<dl><dt>TCP segmentation offload:</dt><dd><select id="tbb-d-tso"><option value="off">Off (recommended when bridged)</option><option value="on">On</option><option value="leave">Leave as the driver sets it</option></select></dd></dl>
+<dl><dt>MTU:</dt><dd><input type="text" id="tbb-d-mtu" inputmode="numeric" maxlength="5" placeholder="e.g. 9000">
+  <span class="tbb-help">empty = leave as the driver sets it; 576 to 65522</span></dd></dl>
+<dl><dt>&nbsp;</dt><dd><div class="tbb-nbtns"><input type="button" id="tbb-nl-apply" value="Apply" disabled><input type="button" id="tbb-nl-reset" value="Reset" disabled></div></dd></dl>
+
+<div class="tbb-section tbb-head"><span class="tbb-grow">Notifications</span></div>
+<div class="tbb-intro">Unraid notifications, so they reach the browser, email or the agents you set up in Settings, Notifications.</div>
+<dl><dt>Notify:</dt><dd><select id="tbb-notify"><option value="errors">When a link can't be put back</option><option value="all">On every change (reconnects too)</option><option value="no">Never</option></select></dd></dl>
+<dl><dt>&nbsp;</dt><dd><div class="tbb-nbtns"><input type="button" id="tbb-nt-apply" value="Apply" disabled><input type="button" id="tbb-nt-reset" value="Reset" disabled></div></dd></dl>
+
+<div class="tbb-section tbb-head"><span class="tbb-grow">Log</span></div>
+<div class="tbb-intro">How much of the log below is kept. It is in memory and starts again when the server restarts.</div>
+<dl><dt>Keep the last:</dt><dd><span class="tbb-row"><input type="text" id="tbb-loglines" inputmode="numeric" maxlength="6"> lines</span>
+  <span class="tbb-help">100 to 100000</span></dd></dl>
+<dl><dt>&nbsp;</dt><dd><div class="tbb-nbtns"><input type="button" id="tbb-lg-apply" value="Apply" disabled><input type="button" id="tbb-lg-reset" value="Reset" disabled></div></dd></dl>
+</div>
+
+<div class="tbb-section tbb-head"><span class="tbb-grow">Log</span><input type="button" id="tbb-log-clear" value="Clear log"></div>
+<div class="tbb-intro">What the plugin has done since the server started, newest last.</div>
+<pre id="tbb-log" class="tbb-sub">loading...</pre>
+
+<div class="tbb-menu" id="tbb-menu" role="menu"></div>
+<div class="tbb-tipbox" role="tooltip"></div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var root = document.getElementById('thunderbolt-bridge');
+  var ui = TbBridgeUI(root, { url: '/plugins/thunderbolt-bridge/include/exec.php', csrf: <?= json_encode($tbbCsrf) ?>, title: 'Thunderbolt Bridge' });
+  var $ = ui.$, esc = ui.esc, form = $('#tbb-editor'), state = { links: [], unset: [], bridges: [], conflicts: [] }, editing = null;
+  var menu = ui.menu($('#tbb-menu'));
+  var CUSTOM = '*other';   // not a valid interface name, so it can't clash with one (the "Another ..." options)
+  function f(n) { return form.elements[n]; }
+  function label(l) { return (l && l.cfg.NAME) || (l && l.id) || ''; }
+  function byId(id) { return state.links.filter(function (x) { return x.id === id; })[0]; }
+
+  // Same rules as include/common.php and the engine.
+  var RE_IF = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/, OCT = '(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])';
+  var RE_ADDR = new RegExp('^(' + OCT + '\\.){3}' + OCT + '/([0-9]|[12][0-9]|3[0-2])$');
+  var RE_BADNAME = /[\x00-\x1f\x7f"\\`$]/;
+
+  // ---------------------------------------------------------------- cards
+  function pill(l) {
+    if (l.problem || l.trouble) return '<span class="tbb-pill tbb-bad">needs attention</span>';
+    if (l.cfg.ENABLED !== 'yes') return '<span class="tbb-pill tbb-sub">paused</span>';
+    if (!l.live.present) return '<span class="tbb-pill tbb-sub">not connected</span>';
+    return '<span class="tbb-pill tbb-ok">connected</span>';
+  }
+  function card(l) {
+    var c = l.cfg, v = l.live, p = v.peer, last = v.last || {};
+    var ifCell = v.present
+      ? '<div><b>' + esc(l.id) + '</b> <span class="tbb-sub">' + esc(v.operstate) + '</span></div><div class="tbb-sub">MTU ' + esc(v.mtu) + ' · TSO ' + esc(c.TSO === 'leave' ? 'as the driver sets it' : c.TSO) + '</div>'
+      : '<div><b>' + esc(l.id) + '</b></div><div class="tbb-sub">not connected</div>';
+    var peerCell = p
+      ? '<div>' + esc(p.name) + '</div><div class="tbb-sub">' + esc([p.vendor, p.speed && (p.speed + (p.lanes ? ' × ' + p.lanes : ''))].filter(Boolean).join(' · ')) + '</div>'
+      : '<div class="tbb-sub">' + (v.present ? 'unknown' : 'none') + '</div>';
+    var brCell = '<div class="tbb-path">' + esc(c.BRIDGE) + '</div><div class="tbb-sub">' +
+      (v.bridge_exists ? esc(v.bridge_addrs.length ? v.bridge_addrs.join(', ') : 'no address') : 'missing') + '</div>';
+    var lastCell = last.TIME ? '<div>' + ui.when(+last.TIME) + '</div><div class="tbb-sub">' + esc(last.MESSAGE) + '</div>'
+      : '<div class="tbb-sub">not since the server started</div>';
+    var trouble = l.problem ? l.problem + '. Edit the link to fix it.' : l.trouble ? l.trouble + '.' : '';
+    return '<div class="tbb-card' + (editing === l.id && form.style.display === 'block' ? ' tbb-editing' : '') + '" data-id="' + esc(l.id) + '">' +
+      '<div class="tbb-card-head"><div class="tbb-card-title"><b>' + esc(label(l)) + '</b>' + pill(l) + '</div>' +
+      '<div class="tbb-actions"><input type="button" data-act="apply" value="Apply now"' + (l.problem || c.ENABLED !== 'yes' ? ' disabled title="' + (l.problem ? 'Fix the settings first' : 'The link is paused') + '"' : '') + '>' +
+      '<button type="button" class="tbb-kebab" data-act="menu" title="More" aria-label="More" aria-haspopup="menu"><i class="fa fa-ellipsis-v"></i></button></div></div>' +
+      '<div class="tbb-grid">' +
+      '<div class="tbb-cell"><div class="tbb-label">Interface</div>' + ifCell + '</div>' +
+      '<div class="tbb-cell"><div class="tbb-label">Other end</div>' + peerCell + '</div>' +
+      '<div class="tbb-cell"><div class="tbb-label">Bridge</div>' + brCell + '</div>' +
+      '<div class="tbb-cell"><div class="tbb-label">Last change</div>' + lastCell + '</div>' +
+      '</div>' + (trouble ? '<div class="tbb-problem tbb-bad">' + esc(trouble) + '</div>' : '') + '</div>';
+  }
+  function unsetNote() {
+    if (!state.unset.length) return '';
+    return '<div class="tbb-sub" style="margin:6px 0">Connected but not set up: ' + state.unset.map(function (u) {
+      return esc(u.iface) + (u.peer ? ' (to ' + esc(u.peer.name) + ')' : '');
+    }).join(', ') + '. Add link to set ' + (state.unset.length === 1 ? 'it' : 'one') + ' up.</div>';
+  }
+  // The editor sits right under the card it edits: cards up to it go before it, the rest after, so the form itself
+  // never moves (a refresh doesn't disturb what someone is typing).
+  function drawItems() {
+    var at = -1;
+    if (editing && form.style.display === 'block') state.links.forEach(function (l, i) { if (l.id === editing) at = i; });
+    var html = state.links.map(card);
+    $('#tbb-items').innerHTML = ((at < 0 ? html : html.slice(0, at + 1)).join('') ||
+      '<div class="tbb-sub">No links yet. Add link to set one up.</div>') + (at < 0 ? unsetNote() : '');
+    $('#tbb-items-after').innerHTML = at < 0 ? '' : html.slice(at + 1).join('') + unsetNote();
+    form.classList.toggle('tbb-attached', at >= 0);
+  }
+  function drawConflict() {
+    $('#tbb-conflict').innerHTML = state.conflicts.length ? '<div class="tbb-warn">' + esc(state.conflicts.join(' and ')) +
+      ' is installed and also manages Thunderbolt links. The two undo each other\'s changes: remove ' +
+      (state.conflicts.length === 1 ? 'it' : 'them') + ' in the Plugins tab.</div>' : '';
+  }
+  function onCardClick(ev) {
+    var b = ev.target.closest('[data-act]'); if (!b) return;
+    var id = b.closest('.tbb-card').getAttribute('data-id'), act = b.getAttribute('data-act');
+    if (act === 'menu') {
+      if (menu.isOpen()) { menu.close(); return; }
+      var open = editing === id && form.style.display === 'block';
+      menu.openAt(b, (open ? menu.item('cancel-edit', 'fa-times', 'Cancel edit') : menu.item('edit', 'fa-pencil', 'Edit')) +
+        '<hr>' + menu.item('delete', 'fa-trash', 'Delete', false, '', 'tbb-danger'), function (a) { linkAction(id, a); });
+      return;
+    }
+    linkAction(id, act, b);
+  }
+  $('#tbb-items').addEventListener('click', onCardClick);
+  $('#tbb-items-after').addEventListener('click', onCardClick);
+  function linkAction(id, act, btn) {
+    var l = byId(id);
+    if (act === 'apply') {
+      btn.disabled = true; btn.value = 'Applying...';
+      ui.api('apply', { ID: id }).then(refresh).catch(function (e) { ui.alertBox(e.message); return refresh(); });
+    } else if (act === 'edit') openEditor(l);
+    else if (act === 'cancel-edit') closeEditor();
+    else if (act === 'delete') ui.confirmBox('Delete link?', 'Delete ' + label(l) + '? Its settings are removed, and ' + l.id +
+      ' is no longer put back in ' + l.cfg.BRIDGE + ' when it reconnects. The link and the bridge are left as they are now.', 'Delete', function () {
+      ui.api('delete-link', { ID: id }).then(function () { if (editing === id) closeEditor(); return refresh(); }).catch(function (e) { ui.alertBox(e.message); });
+    });
+  }
+
+  // ---------------------------------------------------------------- editor
+  var ifSel = $('#tbb-iface'), ifBox = $('#tbb-iface-custom'), brSel = $('#tbb-bridge'), brBox = $('#tbb-bridge-custom');
+  function opt(v, text) { return '<option value="' + esc(v) + '">' + esc(text) + '</option>'; }
+  function customToggle(sel, box) { var on = sel.value === CUSTOM; box.style.display = on ? '' : 'none'; if (on && !sel.disabled) box.focus(); }
+  ifSel.addEventListener('change', function () { customToggle(ifSel, ifBox); ifHelp(); });
+  brSel.addEventListener('change', function () { customToggle(brSel, brBox); });
+  function ifValue() { return ifSel.value === CUSTOM ? ifBox.value.trim() : ifSel.value; }
+  function brValue() { return brSel.value === CUSTOM ? brBox.value.trim() : brSel.value; }
+  function ifHelp() {
+    var u = state.unset.filter(function (x) { return x.iface === ifValue(); })[0], l = byId(f('ID').value);
+    var peer = (u && u.peer) || (l && l.live.peer);
+    $('#tbb-iface-help').textContent = f('NEW').value !== '1' ? 'the interface can\'t be changed; delete the link and add a new one instead'
+      : peer ? 'connected to ' + peer.name : ifSel.value === CUSTOM ? 'for a link that is not connected right now' : '';
+    if (f('NEW').value === '1' && u && u.peer && !f('NAME').value) f('NAME').value = u.peer.name;
+  }
+  function fillBridges(current) {
+    var list = state.bridges.slice();
+    if (current && list.indexOf(current) < 0) list.push(current);
+    brSel.innerHTML = list.map(function (b) { return opt(b, b + (state.bridges.indexOf(b) < 0 ? ' (not created yet)' : '')); }).join('') + opt(CUSTOM, 'New bridge...');
+    brSel.value = current || CUSTOM; brBox.value = '';
+    if (brSel.value === CUSTOM) brBox.value = current || 'br-tb0';
+    customToggle(brSel, brBox);
+  }
+  var dirty = ui.dirtyForm(form, $('#tbb-save'), function () { return JSON.stringify(collect()); });
+  ui.watchFieldErrs(form);
+  function openEditor(l) {
+    var c = l ? l.cfg : newLink();
+    editing = l ? l.id : null;
+    $('#tbb-editor-title').textContent = l ? 'Edit ' + label(l) : 'Add link';
+    f('NEW').value = l ? '' : '1'; f('ID').value = l ? l.id : '';
+    var ifs = l ? [l.id] : state.unset.map(function (u) { return u.iface; });
+    ifSel.innerHTML = ifs.map(function (i) {
+      var u = state.unset.filter(function (x) { return x.iface === i; })[0];
+      return opt(i, i + (u && u.peer ? ' (to ' + u.peer.name + ')' : ''));
+    }).join('') + (l ? '' : opt(CUSTOM, 'Another interface (not connected now)...'));
+    ifSel.disabled = !!l; ifBox.value = l ? '' : 'thunderbolt0';
+    ifSel.value = l ? l.id : (ifs[0] || CUSTOM);
+    customToggle(ifSel, ifBox);
+    f('NAME').value = c.NAME; f('ENABLED').value = c.ENABLED; f('CREATE').value = c.CREATE; f('ADDRESS').value = c.ADDRESS;
+    f('TSO').value = c.TSO; f('MTU').value = c.MTU; f('FLUSH').value = c.FLUSH;
+    fillBridges(c.BRIDGE);
+    ifHelp();
+    var d = state.defaults;   // Advanced opens by itself when one of its settings isn't the default, so it is never hidden
+    $('#tbb-adv').open = c.TSO !== d.TSO || c.MTU !== d.MTU || c.FLUSH !== d.FLUSH;
+    ui.clearFieldErrs(form); $('#tbb-saved').textContent = '';
+    form.style.display = 'block';
+    drawItems();
+    dirty.reset(); dirty.always(!l);
+    (l ? $('.tbb-card[data-id="' + l.id + '"]') : form).scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  // A new link starts from the defaults (Settings, New links). If another link already uses the default address on
+  // a different bridge, offer the same address in the next free range (third number + 1), so the two don't clash.
+  function newLink() {
+    var c = Object.assign({}, state.defaults);
+    var taken = function (a) { return state.links.some(function (o) { return o.cfg.ADDRESS === a && o.cfg.BRIDGE !== c.BRIDGE; }); };
+    var m = /^(\d+\.\d+)\.(\d+)\.(\d+\/\d+)$/.exec(c.ADDRESS || '');
+    if (m && taken(c.ADDRESS)) for (var n = +m[2] + 1; n < 256; n++) {
+      var a = m[1] + '.' + n + '.' + m[3];
+      if (!taken(a)) { c.ADDRESS = a; break; }
+    }
+    return c;
+  }
+  function closeEditor() { form.style.display = 'none'; editing = null; drawItems(); }
+  function collect() {
+    return { NEW: f('NEW').value, ID: f('ID').value, IFACE: ifValue(), NAME: f('NAME').value.trim(), ENABLED: f('ENABLED').value,
+      BRIDGE: brValue(), CREATE: f('CREATE').value, ADDRESS: f('ADDRESS').value.trim(), FLUSH: f('FLUSH').value, TSO: f('TSO').value, MTU: f('MTU').value.trim() };
+  }
+  function ifField() { return ifSel.value === CUSTOM ? ifBox : ifSel; }
+  function brField() { return brSel.value === CUSTOM ? brBox : brSel; }
+  // Server errors are matched to the field they name, so they show in red under it.
+  function fieldFor(msg) {
+    if (/description/i.test(msg)) return f('NAME');
+    if (/bridge address/i.test(msg)) return f('ADDRESS');
+    if (/create/i.test(msg)) return f('CREATE');
+    if (/bridge/i.test(msg)) return brField();
+    if (/interface/i.test(msg)) return ifField();
+    if (/MTU/.test(msg)) return f('MTU');
+    if (/TSO/.test(msg)) return f('TSO');
+    if (/remove addresses/i.test(msg)) return f('FLUSH');
+    return null;
+  }
+  function check(d) {
+    if (d.NEW === '1' && !RE_IF.test(d.IFACE)) return [ifField(), 'Enter an interface name, e.g. thunderbolt0'];
+    if (d.NEW === '1' && byId(d.IFACE)) return [ifField(), 'Interface ' + d.IFACE + ' already has a link. Edit that one instead'];
+    if (d.NAME.length > 80 || RE_BADNAME.test(d.NAME)) return [f('NAME'), 'Up to 80 characters, without quotes, \\, ` or $'];
+    if (!RE_IF.test(d.BRIDGE)) return [brField(), 'Enter a bridge name, e.g. br-tb0: letters, numbers, - _ and ., up to 15'];
+    if (d.BRIDGE === (d.NEW === '1' ? d.IFACE : d.ID)) return [brField(), 'The bridge must be a different interface from the Thunderbolt one'];
+    if (d.ADDRESS && !RE_ADDR.test(d.ADDRESS)) return [f('ADDRESS'), 'Use an IPv4 address with its prefix, e.g. 10.255.0.1/24'];
+    if (d.MTU && !(/^[0-9]{1,5}$/.test(d.MTU) && +d.MTU >= 576 && +d.MTU <= 65522)) return [f('MTU'), 'Leave it empty, or use 576 to 65522'];
+    return null;
+  }
+  $('#tbb-cancel').onclick = closeEditor;
+  $('#tbb-add').onclick = function () { openEditor(null); };
+  $('#tbb-save').onclick = function () {
+    var d = collect(), bad = check(d);
+    ui.clearFieldErrs(form);
+    if (bad) { ui.fieldErr(bad[0], bad[1]); return; }
+    $('#tbb-saved').textContent = 'saving...'; $('#tbb-save').disabled = true;
+    ui.api('save-link', d).then(function (r) {
+      closeEditor();
+      return refresh().then(function () {
+        if (!r.applied) { var l = byId(r.id); ui.alertBox('Saved, but applying it failed: ' + ((l && l.live.last.MESSAGE) || r.output || 'see the log')); }
+      });
+    }).catch(function (e) {
+      $('#tbb-saved').textContent = ''; dirty.check();
+      var el = fieldFor(e.message);
+      if (el) ui.fieldErr(el, e.message); else $('#tbb-saved').innerHTML = '<span class="tbb-bad">' + esc(e.message) + '</span>';
+    });
+  };
+
+  // ---------------------------------------------------------------- settings
+  ui.collapsible($('#tbb-set-head'), $('#tbb-settings'), 'thunderbolt-bridge-settings-open', false);
+  var settings = function () { return state.settings; }, saveSettings = function (data) { return ui.api('save-settings', data); };
+  function g(k) { return function (s) { return (s && s[k]) || ''; }; }
+  var SECTIONS = [
+    ui.section({ id: 'tbb-nl', settings: settings, save: saveSettings, saved: refresh, fields: [
+      ['#tbb-d-bridge', 'DEF_BRIDGE', g('DEF_BRIDGE')], ['#tbb-d-create', 'DEF_CREATE', g('DEF_CREATE')],
+      ['#tbb-d-address', 'DEF_ADDRESS', g('DEF_ADDRESS')], ['#tbb-d-flush', 'DEF_FLUSH', g('DEF_FLUSH')],
+      ['#tbb-d-tso', 'DEF_TSO', g('DEF_TSO')], ['#tbb-d-mtu', 'DEF_MTU', g('DEF_MTU')]] }),
+    ui.section({ id: 'tbb-nt', settings: settings, save: saveSettings, saved: refresh, fields: [['#tbb-notify', 'NOTIFY', g('NOTIFY')]] }),
+    ui.section({ id: 'tbb-lg', settings: settings, save: saveSettings, saved: refresh, fields: [['#tbb-loglines', 'LOG_LINES', g('LOG_LINES')]] })
+  ];
+
+  $('#tbb-log-clear').onclick = function () {
+    ui.confirmBox('Clear the log?', 'Empty the log? This can\'t be undone.', 'Clear', function () { ui.api('clear-log').then(refresh).catch(function (e) { ui.alertBox(e.message); }); });
+  };
+
+  // ---------------------------------------------------------------- refresh
+  // Every 10 s while the page is visible: links come and go with the cable. The editor is never redrawn or moved.
+  function render() {
+    drawConflict();
+    drawItems();
+    SECTIONS.forEach(function (x) { if (!x.dirty) x.load(); });   // a refresh never overwrites a change in progress
+    var pre = $('#tbb-log'), atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 4;
+    pre.textContent = state.log || '(empty)';
+    if (atEnd) pre.scrollTop = pre.scrollHeight;
+  }
+  function refresh() {
+    return ui.api('status', null, true).then(function (s) { state = s; render(); }).catch(function (e) { $('#tbb-log').textContent = 'Could not load: ' + e.message; });
+  }
+  refresh();
+  setInterval(function () { if (!document.hidden) refresh(); }, 10000);
+})();
+</script>

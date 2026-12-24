@@ -1,0 +1,205 @@
+/* Unraid plugin stylesheet: the shared look for plugin pages under Settings (cards, settings sections, the job editor,
+ * menus, dialogs, tooltips, status pills and bars).
+ *
+ * Copy it into your plugin's .page inside <style>...</style>, then rename the two placeholders everywhere:
+ *   #thunderbolt-bridge  ->  #<your-plugin-name>      the page's root element id (every rule is scoped under it)
+ *   .tbb-        ->  .<two-letter prefix>-    the class prefix (e.g. .fr- for footage-retention)
+ *   sed -e 's/#thunderbolt-bridge/#your-plugin/g' -e 's/\.tbb-/.yp-/g' -e 's/"tbb-/"yp-/g'
+ *
+ * Rules (docs/02-tokens.md): no theme colours of our own for text or backgrounds. Neutral greys are rgba(128,128,128,a),
+ * so the same rule works on the white, black, azure and gray themes. Accents come from the small palette below.
+ * Every dropdown gets 22px of right padding (Unraid draws the arrow over the text otherwise).
+ */
+
+/* ------------------------------------------------------------------ page */
+/* On a very wide screen the page stops growing and stays centred. Fixed layers (dialogs, menus) are unaffected. */
+#thunderbolt-bridge { max-width: 1500px; margin-left: auto; margin-right: auto; }
+#thunderbolt-bridge dl { margin: 0.4em 0; }
+#thunderbolt-bridge dl > dd { min-width: 0; }   /* a wide field wraps instead of pushing past the page */
+
+/* ------------------------------------------------------------------ sections and text */
+#thunderbolt-bridge .tbb-section { margin-top: 1.5em; padding-top: 0.5em; border-top: 1px solid rgba(128,128,128,0.3); font-weight: bold; }
+#thunderbolt-bridge .tbb-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5em 2em; }
+#thunderbolt-bridge .tbb-head .tbb-grow { flex: 1; }
+#thunderbolt-bridge .tbb-head input[type=button] { margin: 0; font-weight: normal; }
+/* A heading that folds a block away (Settings), remembered in localStorage. */
+#thunderbolt-bridge .tbb-coll { cursor: pointer; user-select: none; }
+#thunderbolt-bridge .tbb-coll .tbb-chev { display: inline-block; width: 1em; font-size: 0.85em; transition: transform 0.15s; }
+#thunderbolt-bridge .tbb-coll[aria-expanded="true"] .tbb-chev { transform: rotate(90deg); }
+#thunderbolt-bridge .tbb-setbody > .tbb-section:first-child { border-top: 0; margin-top: 0.4em; }
+#thunderbolt-bridge .tbb-intro { margin: 0.4em 0 0.8em; color: #888; font-size: 0.9em; max-width: 60em; }
+#thunderbolt-bridge .tbb-sub { color: #888; font-size: 0.9em; }
+#thunderbolt-bridge .tbb-label { font-size: 0.8em; text-transform: uppercase; letter-spacing: 0.04em; color: #888; margin-bottom: 4px; }
+#thunderbolt-bridge .tbb-path { font-family: monospace; font-size: 0.95em; }
+#thunderbolt-bridge .tbb-ok { color: #3c3; } #thunderbolt-bridge .tbb-warn { color: #e0a000; } #thunderbolt-bridge .tbb-bad { color: #e05d44; }
+#thunderbolt-bridge div.tbb-warn { margin: 0 0 0.8em; padding: 8px 12px; border-left: 3px solid #e0a000; background: rgba(224,160,0,0.1); }
+#thunderbolt-bridge pre { white-space: pre-wrap; font-family: monospace; font-size: 0.9em; max-height: 26em; overflow: auto;
+                 background: rgba(128,128,128,0.08); padding: 0.6em; border-radius: 4px; margin: 0.4em 0; }
+
+/* ------------------------------------------------------------------ form rows (Unraid's dl grid: label | field) */
+#thunderbolt-bridge dd .tbb-help { display: block; color: #888; font-size: 0.9em; margin: 3px 0 0; }
+#thunderbolt-bridge dd .tbb-help:empty { display: none; }
+#thunderbolt-bridge dd .tbb-ferr { display: block; color: #e05d44; font-size: 0.9em; margin: 3px 0 0; }
+#thunderbolt-bridge .tbb-invalid { border-color: #e05d44 !important; box-shadow: 0 1px 0 #e05d44 !important; }
+#thunderbolt-bridge input.tbb-wide, #thunderbolt-bridge textarea.tbb-wide { width: 340px; max-width: 100%; }
+#thunderbolt-bridge select { width: auto; min-width: 0; align-self: flex-start; }
+#thunderbolt-bridge select:not([multiple]) { padding-right: 22px !important; }   /* room for Unraid's arrow */
+#thunderbolt-bridge .tbb-row { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#thunderbolt-bridge .tbb-row input, #thunderbolt-bridge .tbb-row select { margin: 0; width: auto; }
+#thunderbolt-bridge .tbb-row input[type=number] { width: 7em; }
+#thunderbolt-bridge .tbb-row label { margin: 0; }
+#thunderbolt-bridge .tbb-checks { display: inline-flex; flex-wrap: wrap; gap: 4px 16px; margin-right: 1em; }
+#thunderbolt-bridge .tbb-checks label { margin: 0; display: inline-flex; align-items: center; gap: 4px; }
+#thunderbolt-bridge .tbb-radios { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; margin: 0.4em 0; }
+#thunderbolt-bridge .tbb-radios label { margin: 0; display: inline-flex; align-items: center; gap: 5px; }
+#thunderbolt-bridge .tbb-useglobal { display: block; margin: 0 0 4px; }   /* "Use the global ..." above the fields it locks */
+#thunderbolt-bridge .tbb-off { opacity: 0.4; }
+#thunderbolt-bridge details.tbb-adv { margin: 0.8em 0 0.4em; }
+#thunderbolt-bridge details.tbb-adv > summary { cursor: pointer; font-weight: bold; padding: 4px 0; }
+/* Unraid's folder picker (jquery.filetree) is positioned where it falls: a block wrapper puts it under the box. */
+#thunderbolt-bridge .tbb-pathbox { display: block; position: relative; }   /* the folder tree opens under its box, even in a table cell */
+#thunderbolt-bridge .tbb-scrollx .tbb-pathbox .fileTree { position: static; }   /* a scrolling box would clip it: open in the flow */
+#thunderbolt-bridge .tbb-pathbox .fileTree { width: 340px; max-width: 90vw; max-height: 300px; overflow-y: auto; box-sizing: border-box;
+                                   box-shadow: 0 4px 16px rgba(0,0,0,0.25); }
+
+/* ------------------------------------------------------------------ buttons */
+#thunderbolt-bridge .tbb-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#thunderbolt-bridge .tbb-buttons input[type=button] { width: auto; min-width: 8em; margin: 0; }
+#thunderbolt-bridge .tbb-nbtns input { margin: 0 8px 0 0; }   /* a settings section's Apply / Reset */
+#thunderbolt-bridge .tbb-link { background: none; border: 0; padding: 0; margin: 0; min-width: 0; color: #3c8dbc; cursor: pointer;
+                      font: inherit; letter-spacing: 0; text-transform: none; box-shadow: none; text-decoration: underline; }
+/* Icon button: no border, a grey hover. */
+#thunderbolt-bridge .tbb-ib { display: inline-flex; align-items: center; justify-content: center; gap: 3px; box-sizing: border-box; height: 32px; min-width: 32px;
+                    margin: 0; padding: 0 7px; border: 0; border-radius: 4px; background: none; color: inherit; box-shadow: none;
+                    font: inherit; font-size: 15px; letter-spacing: 0; text-transform: none; cursor: pointer; opacity: 0.85; }
+#thunderbolt-bridge .tbb-ib:hover:not(:disabled) { background: rgba(128,128,128,0.18); opacity: 1; }
+#thunderbolt-bridge .tbb-ib:disabled { opacity: 0.3; cursor: default; }
+#thunderbolt-bridge .tbb-ib.tbb-on { color: #e0a000; opacity: 1; }
+#thunderbolt-bridge .tbb-ib.tbb-danger:hover:not(:disabled) { color: #e05d44; }
+
+/* ------------------------------------------------------------------ cards */
+#thunderbolt-bridge .tbb-card { border: 1px solid rgba(128,128,128,0.3); border-radius: 6px; margin: 0 0 12px; }
+#thunderbolt-bridge .tbb-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px;
+                           border-bottom: 1px solid rgba(128,128,128,0.2); background: rgba(128,128,128,0.06); border-radius: 6px 6px 0 0; }
+#thunderbolt-bridge .tbb-card-title { flex: 1; min-width: 10em; display: flex; align-items: center; gap: 8px; font-size: 1.05em; }
+#thunderbolt-bridge .tbb-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+#thunderbolt-bridge .tbb-actions input[type=button] { margin: 0; min-width: 0; padding: 4px 12px; }
+#thunderbolt-bridge .tbb-kebab { margin: 0; min-width: 0; padding: 4px 8px; border: 0; background: none; box-shadow: none; color: inherit;
+                       font-size: 1.1em; line-height: 1; cursor: pointer; border-radius: 4px; }
+#thunderbolt-bridge .tbb-kebab:hover, #thunderbolt-bridge .tbb-kebab:focus { background: rgba(128,128,128,0.18); outline: none; }
+#thunderbolt-bridge .tbb-grid { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); }
+#thunderbolt-bridge .tbb-cell { padding: 8px 12px; min-width: 0; overflow-wrap: anywhere; }
+#thunderbolt-bridge .tbb-cell + .tbb-cell { border-left: 1px solid rgba(128,128,128,0.15); }
+#thunderbolt-bridge .tbb-cell > div { margin: 1px 0; }
+#thunderbolt-bridge .tbb-problem { padding: 6px 12px; border-top: 1px solid rgba(128,128,128,0.15); }
+/* Drag to reorder, by the grip. */
+#thunderbolt-bridge .tbb-grip { cursor: grab; color: #888; padding: 2px 4px; margin: -2px 0 -2px -4px; border-radius: 3px; touch-action: none; }
+#thunderbolt-bridge .tbb-grip:hover, #thunderbolt-bridge .tbb-grip:focus { color: inherit; background: rgba(128,128,128,0.18); outline: none; }
+#thunderbolt-bridge .tbb-grip.tbb-hidden { visibility: hidden; }
+#thunderbolt-bridge .tbb-card.tbb-dragging { position: relative; z-index: 5; box-shadow: 0 8px 28px rgba(0,0,0,0.35); opacity: 0.95; }
+#thunderbolt-bridge .tbb-card.tbb-dragging .tbb-grip { cursor: grabbing; }
+@media (max-width: 1100px) {
+  #thunderbolt-bridge .tbb-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  #thunderbolt-bridge .tbb-cell:nth-child(3) { border-left: 0; }
+  #thunderbolt-bridge .tbb-cell:nth-child(n+3) { border-top: 1px solid rgba(128,128,128,0.15); }
+}
+@media (max-width: 640px) {
+  #thunderbolt-bridge .tbb-grid { grid-template-columns: minmax(0,1fr); }
+  #thunderbolt-bridge .tbb-cell + .tbb-cell { border-left: 0; border-top: 1px solid rgba(128,128,128,0.15); }
+}
+
+/* ------------------------------------------------------------------ status */
+#thunderbolt-bridge .tbb-pill { font-size: 0.75em; padding: 1px 8px; border-radius: 10px; border: 1px solid currentColor; font-weight: normal; white-space: nowrap; }
+#thunderbolt-bridge .tbb-bar { position: relative; height: 8px; margin: 4px 0 2px; border-radius: 4px; background: rgba(128,128,128,0.25); overflow: hidden; }
+#thunderbolt-bridge .tbb-bar > div { height: 100%; background: #3c9; transition: width 0.5s; }
+#thunderbolt-bridge .tbb-bar > div.tbb-near { background: #e0a000; }
+#thunderbolt-bridge .tbb-bar > div.tbb-over { background: #e05d44; }
+#thunderbolt-bridge .tbb-bar > span { position: absolute; top: 0; bottom: 0; width: 2px; background: currentColor; opacity: 0.7; }   /* a threshold mark */
+
+/* ------------------------------------------------------------------ editor (attached under the card it edits) */
+#thunderbolt-bridge .tbb-editor { display: none; border: 1px solid rgba(128,128,128,0.3); border-radius: 6px; padding: 0 12px 8px; margin: 8px 0 12px; }
+#thunderbolt-bridge .tbb-editor .tbb-section { border-top: 0; margin-top: 0.8em; }
+#thunderbolt-bridge .tbb-editor .tbb-section ~ .tbb-section { border-top: 1px solid rgba(128,128,128,0.2); }
+#thunderbolt-bridge .tbb-card.tbb-editing { scroll-margin-top: 90px; margin-bottom: 0; border-color: #e68a00; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+#thunderbolt-bridge .tbb-editor.tbb-attached { margin-top: 0; border-color: #e68a00; border-top: 1px dashed rgba(128,128,128,0.35);
+                                    border-top-left-radius: 0; border-top-right-radius: 0; background: rgba(128,128,128,0.03); }
+
+/* ------------------------------------------------------------------ compact tables (inside a field column) */
+#thunderbolt-bridge .tbb-table { width: auto; border-collapse: collapse; margin: 0.4em 0; }
+#thunderbolt-bridge .tbb-table th, #thunderbolt-bridge .tbb-table td { padding: 3px 14px 3px 0; text-align: left; font-weight: normal; border: 0; background: none; vertical-align: middle; }
+#thunderbolt-bridge .tbb-table th { color: #888; font-size: 0.9em; }
+#thunderbolt-bridge .tbb-table td.tbb-c, #thunderbolt-bridge .tbb-table th.tbb-c { text-align: center; }
+/* Unraid's theme sets white-space: nowrap on table cells: long text (a file name) needs a wrapper to wrap. */
+#thunderbolt-bridge .tbb-table tr.tbb-tool td { border-top: 1px dashed rgba(128,128,128,0.4); padding-top: 6px; }   /* a catch-all or tool row, set apart at the bottom */
+#thunderbolt-bridge .tbb-table .tbb-wrap { display: inline-block; max-width: 17em; white-space: normal; overflow-wrap: anywhere; }
+#thunderbolt-bridge .tbb-table input[type=button] { margin: 0; padding: 2px 10px; min-width: 0; font-size: 0.85em; }
+#thunderbolt-bridge .tbb-table input[type=text] { margin: 0; }
+#thunderbolt-bridge .tbb-scrollx { min-width: 0; max-width: 100%; overflow-x: auto; }
+
+/* ------------------------------------------------------------------ tooltip (the page's own: the browser's is slow) */
+#thunderbolt-bridge .tbb-tipbox { position: fixed; z-index: 9005; max-width: 380px; padding: 8px 10px; border-radius: 4px; display: none;
+                        background: #222; color: #eee; font-size: 12px; font-weight: normal; line-height: 1.45; white-space: pre-line;
+                        box-shadow: 0 4px 16px rgba(0,0,0,0.4); pointer-events: none; text-align: left; }
+#thunderbolt-bridge [data-tip] { cursor: help; text-decoration: underline dotted rgba(128,128,128,0.6); text-underline-offset: 3px; }
+#thunderbolt-bridge button[data-tip], #thunderbolt-bridge .tbb-menu [data-tip] { text-decoration: none; }
+
+/* ------------------------------------------------------------------ menus (kebab and right-click) */
+#thunderbolt-bridge .tbb-menu { position: fixed; z-index: 9004; min-width: 190px; padding: 4px 0; border-radius: 5px; display: none;
+                      background: var(--background-color, #f2f2f2); border: 1px solid rgba(128,128,128,0.35); box-shadow: 0 6px 24px rgba(0,0,0,0.35); }
+#thunderbolt-bridge .tbb-menu.open { display: block; }
+#thunderbolt-bridge .tbb-menu button { display: flex; align-items: center; gap: 10px; width: 100%; box-sizing: border-box; margin: 0; padding: 6px 14px;
+                             min-width: 0; border: 0; border-radius: 0; background: none; color: inherit; box-shadow: none; text-align: left;
+                             font: inherit; font-size: 0.95em; letter-spacing: 0; text-transform: none; cursor: pointer; white-space: nowrap; }
+#thunderbolt-bridge .tbb-menu button i { width: 1.1em; text-align: center; opacity: 0.8; }
+#thunderbolt-bridge .tbb-menu button:hover:not(.tbb-off):not([disabled]),
+#thunderbolt-bridge .tbb-menu button:focus:not(.tbb-off):not([disabled]) { background: rgba(128,128,128,0.18); outline: none; }
+#thunderbolt-bridge .tbb-menu button.tbb-off, #thunderbolt-bridge .tbb-menu button[disabled] { opacity: 0.4; cursor: default; }
+#thunderbolt-bridge .tbb-menu button.tbb-danger:hover:not(.tbb-off):not([disabled]),
+#thunderbolt-bridge .tbb-menu button.tbb-danger:focus:not(.tbb-off):not([disabled]) { color: #e05d44; }
+#thunderbolt-bridge .tbb-menu .tbb-menu-head { padding: 4px 14px 6px; font-size: 0.85em; color: #888; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#thunderbolt-bridge .tbb-menu hr { margin: 4px 0; border: 0; border-top: 1px solid rgba(128,128,128,0.25); }
+
+/* ------------------------------------------------------------------ dialogs */
+#thunderbolt-bridge .tbb-modal { position: fixed; inset: 0; z-index: 9000; background: rgba(0,0,0,0.55); display: none; align-items: center; justify-content: center; }
+#thunderbolt-bridge .tbb-modal.open { display: flex; }
+#thunderbolt-bridge .tbb-dialog { width: min(1000px, 94vw); max-height: 88vh; display: flex; flex-direction: column; border-radius: 6px;
+                        box-shadow: 0 10px 40px rgba(0,0,0,0.5); border: 1px solid rgba(128,128,128,0.35); background: var(--background-color, #f2f2f2); }
+#thunderbolt-bridge .tbb-dlg-head { display: flex; align-items: center; gap: 1em; padding: 12px 16px; border-bottom: 1px solid rgba(128,128,128,0.3); }
+#thunderbolt-bridge .tbb-dlg-head h3 { margin: 0; font-size: 1.15em; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#thunderbolt-bridge .tbb-dlg-x { cursor: pointer; font-size: 1.4em; opacity: 0.7; background: none; border: 0; color: inherit; padding: 0 4px; min-width: 0; margin: 0; box-shadow: none; }
+#thunderbolt-bridge .tbb-dlg-x:hover { opacity: 1; }
+#thunderbolt-bridge .tbb-dlg-tools { padding: 8px 16px; display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; border-bottom: 1px solid rgba(128,128,128,0.2); }
+#thunderbolt-bridge .tbb-dlg-tools input[type=button] { margin: 0; padding: 4px 10px; min-width: 0; }
+#thunderbolt-bridge .tbb-dlg-tools select { margin: 0; padding: 3px 22px 3px 6px; }
+#thunderbolt-bridge .tbb-dlg-body { overflow: auto; padding: 6px 16px; flex: 1; min-height: 14em; }
+#thunderbolt-bridge .tbb-dlg-foot { padding: 10px 16px; border-top: 1px solid rgba(128,128,128,0.3); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#thunderbolt-bridge .tbb-dlg-foot .tbb-grow { flex: 1; min-width: 14em; }
+#thunderbolt-bridge .tbb-dlg-foot input[type=button] { margin: 0; }
+
+/* ------------------------------------------------------------------ tree / list rows (a dialog's body) */
+#thunderbolt-bridge ul.tbb-tree { list-style: none; margin: 0; padding-left: 1.4em; }
+#thunderbolt-bridge .tbb-dlg-body > ul.tbb-tree { padding-left: 0; }
+#thunderbolt-bridge ul.tbb-tree li { margin: 0; }
+#thunderbolt-bridge .tbb-node { display: flex; align-items: center; gap: 6px; padding: 2px 4px; border-radius: 3px; white-space: nowrap; }
+#thunderbolt-bridge .tbb-node:hover { background: rgba(128,128,128,0.12); }
+#thunderbolt-bridge .tbb-node input[type=checkbox] { margin: 0; flex-shrink: 0; }
+#thunderbolt-bridge .tbb-name { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+#thunderbolt-bridge .tbb-meta { color: #888; font-size: 0.88em; margin-left: auto; padding-left: 1.5em; flex-shrink: 0; }
+#thunderbolt-bridge .tbb-num { display: inline-block; min-width: 6em; text-align: right; font-variant-numeric: tabular-nums; }
+#thunderbolt-bridge .tbb-icon.fa-folder, #thunderbolt-bridge .tbb-icon.fa-folder-open { color: #e0a000; }
+#thunderbolt-bridge .tbb-node.tbb-menu-on { background: rgba(60,141,188,0.18); }   /* the row a menu is open for */
+
+/* ------------------------------------------------------------------ phones and touch */
+@media (max-width: 640px) {
+  #thunderbolt-bridge .tbb-dialog { width: 100vw; height: 100vh; height: 100dvh; max-height: none; border-radius: 0; border: 0; }
+  #thunderbolt-bridge .tbb-dlg-head { padding: 10px 12px; }
+  #thunderbolt-bridge .tbb-dlg-tools { padding: 6px 12px; gap: 6px 8px; }
+  #thunderbolt-bridge .tbb-dlg-body { padding: 4px 8px; }
+  #thunderbolt-bridge .tbb-dlg-foot { padding: 8px 12px; }
+  #thunderbolt-bridge .tbb-dlg-foot .tbb-grow { flex-basis: 100%; min-width: 0; }
+  #thunderbolt-bridge .tbb-dlg-foot > input[type=button] { flex: 1 1 40%; padding: 6px 4px; font-size: 0.8em; }
+}
+/* No hover on touch screens: what hover reveals is always shown, and menu rows are bigger to tap. */
+@media (hover: none) {
+  #thunderbolt-bridge .tbb-menu button { padding: 10px 16px; }
+}
