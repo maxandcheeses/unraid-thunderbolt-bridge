@@ -23,7 +23,8 @@
 - Creates the bridge at boot, before VMs start, and sets this server's
   address on it: br-tb0 and 10.255.0.1/24 unless you choose others. Removes
   the interface's own addresses, turns TCP segmentation offload off and can
-  set the MTU. Each of these is a setting per link.
+  set the MTU of the interface and its bridge. Each of these is a setting
+  per link.
 - Settings: what new links start from, Unraid notifications (when a link
   can't be put back, on every change, or never) and how much log is kept.
 - Warns when another plugin that manages Thunderbolt links is installed.

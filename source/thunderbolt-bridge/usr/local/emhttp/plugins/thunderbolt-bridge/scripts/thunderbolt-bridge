@@ -177,6 +177,12 @@ apply_link() {
     msg="$br is not a bridge"; log error "$ifc: $msg"; write_state "$ifc" error "$msg"; return 1
   fi
   ip link set dev "$br" up
+  # The bridge takes the link's MTU too. Left alone it drops to its smallest port's MTU (a VM's 1500), which would
+  # cap the link. Set this way it stays when VM ports join or leave; their own MTU is not changed.
+  if [ -n "${C[MTU]}" ] && [ "$(cat "/sys/class/net/$br/mtu" 2>/dev/null)" != "${C[MTU]}" ] &&
+     ! err=$(ip link set dev "$br" mtu "${C[MTU]}" 2>&1); then
+    log warn "$br: could not set MTU ${C[MTU]}: $err"
+  fi
 
   # The address belongs to the bridge. When the settings name a new one, take off the one applied before. An empty
   # address leaves the bridge's addresses alone, including one applied before.

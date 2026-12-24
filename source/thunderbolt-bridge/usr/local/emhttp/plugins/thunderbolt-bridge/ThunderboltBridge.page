@@ -42,7 +42,7 @@ $tbbCsrf = $var['csrf_token'] ?? '';
 <dl><dt>TCP segmentation offload:</dt><dd><select name="TSO"><option value="off">Off (recommended when bridged)</option><option value="on">On</option><option value="leave">Leave as the driver sets it</option></select>
   <span class="tbb-help">with it on, bridged TCP over Thunderbolt can slow to about 1 MB/s</span></dd></dl>
 <dl><dt>MTU:</dt><dd><input type="text" name="MTU" inputmode="numeric" maxlength="5" placeholder="e.g. 9000">
-  <span class="tbb-help">empty = leave as the driver sets it (1500); 576 to 65522; both ends must match</span></dd></dl>
+  <span class="tbb-help">for the interface and its bridge; empty = leave them as they are (1500); 576 to 65522; both ends must match. VMs keep their own</span></dd></dl>
 </details>
 <dl><dt>&nbsp;</dt><dd><div class="tbb-buttons"><input type="button" id="tbb-save" value="Save and apply"><input type="button" id="tbb-cancel" value="Cancel">
   <span id="tbb-saved" class="tbb-sub"></span></div></dd></dl>

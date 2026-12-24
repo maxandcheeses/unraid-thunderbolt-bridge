@@ -27,7 +27,7 @@ For each link, set in the **Thunderbolt Bridge** tab of **Settings, Network Sett
 | Bridge address | this server's IPv4 address on the link, with its prefix, set on the bridge. Empty leaves the bridge's addresses alone | `10.255.0.1/24` |
 | The interface's own addresses | removes IPv4 addresses on the Thunderbolt interface itself: in a bridge they make replies leave the wrong way | Remove them |
 | TCP segmentation offload | Off, On, or left as the driver sets it. With it on, bridged TCP over Thunderbolt can slow to about 1 MB/s | Off |
-| MTU | the interface's MTU; both ends must match | left as the driver sets it |
+| MTU | the MTU of the interface and of its bridge (VMs on the bridge keep their own); both ends must match | left as they are |
 
 Each time a link is applied, the interface joins the bridge and comes up. Saving a link applies it straight away.
 

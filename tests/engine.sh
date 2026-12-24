@@ -24,7 +24,7 @@ link_cfg() {   # link_cfg IFACE KEY=VALUE...
   mkdir -p "$L"; : > "$L/$1.cfg"; local ifc=$1; shift
   for kv in "$@"; do printf '%s="%s"\n' "${kv%%=*}" "${kv#*=}" >> "$L/$ifc.cfg"; done
 }
-reset() { rm -rf /tmp/tbb /tmp/notified; for i in thunderbolt0 thunderbolt1 br-tb0 br-tb1 br-x eth9; do ip link del "$i" 2>/dev/null; done; }
+reset() { rm -rf /tmp/tbb /tmp/notified; for i in thunderbolt0 thunderbolt1 br-tb0 br-tb1 br-x eth9 vm0; do ip link del "$i" 2>/dev/null; done; }
 tb() { ip link add "$1" type dummy; }   # what thunderbolt-net does when a link comes up: a new, down interface
 
 echo "1. a link with an address on the Thunderbolt interface (what the other plugin left behind)"
@@ -99,6 +99,11 @@ echo "10. MTU"
 link_cfg thunderbolt0 NAME=peer ENABLED=yes BRIDGE=br-tb0 CREATE=yes ADDRESS= TSO=leave MTU=9000
 check "apply succeeds" "$E" apply thunderbolt0
 check "MTU set" test "$(cat /sys/class/net/thunderbolt0/mtu)" = 9000
+check "the bridge gets it too" test "$(cat /sys/class/net/br-tb0/mtu)" = 9000
+ip link add vm0 type dummy; ip link set dev vm0 master br-tb0   # a VM's port at 1500 joins later
+check "the bridge keeps it when a smaller port joins" test "$(cat /sys/class/net/br-tb0/mtu)" = 9000
+check "the VM's port keeps its own" test "$(cat /sys/class/net/vm0/mtu)" = 1500
+ip link del vm0
 
 echo "11. two runs at once wait for each other"
 "$E" apply thunderbolt0 & "$E" apply thunderbolt0 & wait
