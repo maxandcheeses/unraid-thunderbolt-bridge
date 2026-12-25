@@ -104,6 +104,12 @@ $tbbCsrf = $var['csrf_token'] ?? '';
 <dl><dt>Notify:</dt><dd><select id="tbb-notify"><option value="errors">When a link can't be put back</option><option value="all">On every change (reconnects too)</option><option value="no">Never</option></select></dd></dl>
 <dl><dt>&nbsp;</dt><dd><div class="tbb-nbtns"><input type="button" id="tbb-nt-apply" value="Apply" disabled><input type="button" id="tbb-nt-reset" value="Reset" disabled></div></dd></dl>
 
+<div class="tbb-section tbb-head"><span class="tbb-grow">Dashboard</span></div>
+<div class="tbb-intro">The Thunderbolt tile on the Dashboard: each link's state, traffic, bridge and the other end. Move or hide it with the Dashboard's own controls.</div>
+<dl><dt>Refresh every:</dt><dd><input type="text" id="tbb-dash-refresh" inputmode="numeric" maxlength="2" style="width:4em"> seconds
+  <span class="tbb-help">1 to 60; the tile updates only while the browser tab is showing</span></dd></dl>
+<dl><dt>&nbsp;</dt><dd><div class="tbb-nbtns"><input type="button" id="tbb-db-apply" value="Apply" disabled><input type="button" id="tbb-db-reset" value="Reset" disabled></div></dd></dl>
+
 <div class="tbb-section tbb-head"><span class="tbb-grow">Log</span><input type="button" id="tbb-log-clear" value="Clear log"></div>
 <div class="tbb-intro">What the plugin has done since the server started, newest last.</div>
 <pre id="tbb-log" class="tbb-sub">loading...</pre>
@@ -214,12 +220,14 @@ $tbbCsrf = $var['csrf_token'] ?? '';
     var s = l.live.stats, t = traffic[l.id];
     if (!s) return '<div class="tbb-sub">not connected</div>';
     var now = t ? '<div>↓ ' + esc(bits(t.rx)) + ' · ↑ ' + esc(bits(t.tx)) + '</div>' : '<div class="tbb-sub">measuring...</div>';
-    var total = '<div class="tbb-sub" title="since the link last came up">↓ ' + esc(bytes(s.rx_bytes)) + ' · ↑ ' + esc(bytes(s.tx_bytes)) + ' since connected</div>';
+    var since = l.live.stats_reset ? 'since reset' : 'since connected';
+    var total = '<div class="tbb-sub" title="' + (l.live.stats_reset ? 'since the counters were reset, ' + esc(new Date(l.live.stats_reset * 1000).toLocaleString()) : 'since the link last came up') + '">↓ ' +
+      esc(bytes(s.rx_bytes)) + ' · ↑ ' + esc(bytes(s.tx_bytes)) + ' ' + since + '</div>';
     var other = s.rx_errors - s.rx_crc_errors - s.rx_missed_errors;
     var parts = [s.rx_crc_errors && count(s.rx_crc_errors) + ' corrupt', s.rx_missed_errors && count(s.rx_missed_errors) + ' missed',
       other > 0 && count(other) + ' other'].filter(Boolean);
     var errs = s.rx_errors
-      ? '<div class="tbb-sub"><span class="' + (t && t.errUp > 0 ? 'tbb-warn' : '') + '" title="receive errors since the link came up: corrupt = frames the Thunderbolt controller flagged; missed = the rest of a packet after a lost frame. ' +
+      ? '<div class="tbb-sub"><span class="' + (t && t.errUp > 0 ? 'tbb-warn' : '') + '" title="receive errors since the link came up or the counters were reset: corrupt = frames the Thunderbolt controller flagged; missed = the rest of a packet after a lost frame. ' +
         'TCP resends what is lost. Rising errors under load usually mean this server is not keeping up with what it receives">' +
         esc(count(s.rx_errors) + ' receive errors (' + parts.join(', ') + ')') + (t && t.errUp > 0 ? ' · +' + esc(count(t.errUp)) + ' now' : '') + '</span></div>'
       : '<div class="tbb-sub">no receive errors</div>';
@@ -263,7 +271,9 @@ $tbbCsrf = $var['csrf_token'] ?? '';
     if (act === 'menu') {
       if (menu.isOpen()) { menu.close(); return; }
       var open = editing === id && form.style.display === 'block';
+      var conn = byId(id) && byId(id).live.present;
       menu.openAt(b, (open ? menu.item('cancel-edit', 'fa-times', 'Cancel edit') : menu.item('edit', 'fa-pencil', 'Edit')) +
+        menu.item('reset', 'fa-undo', 'Reset counters', !conn, conn ? '' : 'Not connected: no counters to reset') +
         '<hr>' + menu.item('delete', 'fa-trash', 'Delete', false, '', 'tbb-danger'), function (a) { linkAction(id, a); });
       return;
     }
@@ -278,6 +288,10 @@ $tbbCsrf = $var['csrf_token'] ?? '';
       ui.api('apply', { ID: id }).then(refresh).catch(function (e) { ui.alertBox(e.message); return refresh(); });
     } else if (act === 'edit') openEditor(l);
     else if (act === 'cancel-edit') closeEditor();
+    else if (act === 'reset') ui.confirmBox('Reset counters?', 'Start the traffic and error counts of ' + label(l) + ' again from 0? ' +
+      'They also start again by themselves whenever the link reconnects.', 'Reset', function () {
+      ui.api('reset-counters', { ID: id }).then(refresh).catch(function (e) { ui.alertBox(e.message); });
+    });
     else if (act === 'delete') ui.confirmBox('Delete link?', 'Delete ' + label(l) + '? Its settings are removed, and ' + l.id +
       ' is no longer put back in ' + l.cfg.BRIDGE + ' when it reconnects. The link and the bridge are left as they are now.', 'Delete', function () {
       ui.api('delete-link', { ID: id }).then(function () { if (editing === id) closeEditor(); return refresh(); }).catch(function (e) { ui.alertBox(e.message); });
@@ -439,7 +453,8 @@ $tbbCsrf = $var['csrf_token'] ?? '';
       ['#tbb-d-address', 'DEF_ADDRESS', g('DEF_ADDRESS')], ['#tbb-d-flush', 'DEF_FLUSH', g('DEF_FLUSH')],
       ['#tbb-d-tso', 'DEF_TSO', g('DEF_TSO')], ['#tbb-d-mtu', 'DEF_MTU', g('DEF_MTU')], ['#tbb-d-listen', 'DEF_LISTEN', g('DEF_LISTEN')], ['#tbb-d-dhcp', 'DEF_DHCP', g('DEF_DHCP')], ['#tbb-d-rps', 'DEF_RPS', g('DEF_RPS')]] }),
     ui.section({ id: 'tbb-fc', settings: settings, save: saveSettings, saved: refresh, fields: [['#tbb-flow', 'FLOW_CONTROL', g('FLOW_CONTROL')]] }),
-    ui.section({ id: 'tbb-nt', settings: settings, save: saveSettings, saved: refresh, fields: [['#tbb-notify', 'NOTIFY', g('NOTIFY')]] })
+    ui.section({ id: 'tbb-nt', settings: settings, save: saveSettings, saved: refresh, fields: [['#tbb-notify', 'NOTIFY', g('NOTIFY')]] }),
+    ui.section({ id: 'tbb-db', settings: settings, save: saveSettings, saved: refresh, fields: [['#tbb-dash-refresh', 'DASH_REFRESH', g('DASH_REFRESH')]] })
   ];
 
   // ---------------------------------------------------------------- diagnostics

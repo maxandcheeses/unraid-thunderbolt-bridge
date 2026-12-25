@@ -1,0 +1,160 @@
+Menu="Dashboard:0"
+---
+<?php
+/* A Dashboard tile: one entry per Thunderbolt link with its state, live traffic, the bridge and its address, and the
+ * machine at the other end. Unraid's own Interface tile lists only eth, bond and wlan interfaces, so Thunderbolt links
+ * get their own. The tile is moved and hidden with the Dashboard's own controls (Content Manager). It polls
+ * include/exec.php?action=dash every DASH_REFRESH seconds (Settings on the plugin's page), only while the browser tab
+ * is showing. Everything inserted with innerHTML goes through esc(). The markup follows Unraid 7.2+ tiles. */
+$mytiles['thunderbolt-bridge']['column2'] = <<<'EOT'
+<tbody title="Thunderbolt Bridge" id="tbb-dash">
+<tr><td>
+  <span class='tile-header'>
+    <span class='tile-header-left'>
+      <i class='fa fa-bolt f32'></i>
+      <div class='section'>
+        <h3 class='tile-header-main'>Thunderbolt</h3>
+        <span id='tbb-dash-total'>---</span><br>
+      </div>
+    </span>
+    <span class='tile-header-right'>
+      <span class='tile-header-right-controls'>
+        <a href='#' id='tbb-dash-reset' title="Reset the traffic and error counters of every link"><i class='fa fa-fw fa-undo control'></i></a>
+        <a href='/Dashboard/Settings/NetworkSettings' title="Thunderbolt Bridge is the last tab of Network Settings"><i class='fa fa-fw fa-cog control'></i></a>
+      </span>
+    </span>
+  </span>
+</td></tr>
+<tr><td id='tbb-dash-body'>loading...</td></tr>
+<style>
+#tbb-dash .tbb-dl { margin: 2px 0 8px; line-height: 1.6; }
+#tbb-dash .tbb-dl:last-child { margin-bottom: 0; }
+#tbb-dash .tbb-dsub { opacity: .75; }
+#tbb-dash .tbb-dname { font-weight: bold; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: top; }
+</style>
+<script>
+(function () {
+  'use strict';
+  var URL_ = '/plugins/thunderbolt-bridge/include/exec.php?action=dash';
+  var body = document.getElementById('tbb-dash-body'), total = document.getElementById('tbb-dash-total');
+  if (!body) return;
+  var prev = {}, timer = null, busy = false, every = 3000;
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; });
+  }
+  function bits(b) {
+    var u = ['b/s', 'kb/s', 'Mb/s', 'Gb/s'], i = 0;
+    while (b >= 1000 && i < u.length - 1) { b /= 1000; i++; }
+    return (i ? b.toFixed(b < 10 ? 1 : 0) : Math.round(b)) + ' ' + u[i];
+  }
+  function bytes(n) {
+    var u = ['B', 'KB', 'MB', 'GB', 'TB'], i = 0;
+    while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
+    return (i ? n.toFixed(n < 10 ? 1 : 0) : n) + ' ' + u[i];
+  }
+  function ago(t) {
+    var s = Math.max(0, Math.round(Date.now() / 1000 - t));
+    return s < 90 ? 'just now' : s < 5400 ? Math.round(s / 60) + ' min ago' : s < 129600 ? Math.round(s / 3600) + ' h ago' : Math.round(s / 86400) + ' days ago';
+  }
+  // Rates from two polls in a row. The counters start again when the link comes back (a new interface), so a
+  // drop only starts a new measurement.
+  function rates(l, nowMs) {
+    var s = l.stats, p = prev[l.id], out = null;
+    if (!s) { delete prev[l.id]; return null; }
+    if (p && nowMs > p.t && s.rx_bytes >= p.s.rx_bytes && s.tx_bytes >= p.s.tx_bytes) {
+      var dt = (nowMs - p.t) / 1000;
+      out = { rx: (s.rx_bytes - p.s.rx_bytes) * 8 / dt, tx: (s.tx_bytes - p.s.tx_bytes) * 8 / dt, errUp: s.rx_errors - p.s.rx_errors };
+    }
+    prev[l.id] = { t: nowMs, s: s };
+    return out;
+  }
+  function state(l) {
+    if (l.trouble) return ['orange-text', 'needs attention'];
+    if (!l.enabled) return ['', 'paused'];
+    if (!l.present) return ['', 'not connected'];
+    return ['green-text', 'connected'];
+  }
+  function speed(p) {
+    if (!p) return '';
+    var one = function (sp, ln) { return (sp || '?') + (ln && ln !== '1' ? ' × ' + ln : ''); };
+    var rx = one(p.speed, p.lanes), tx = one(p.tx_speed, p.tx_lanes);
+    return rx === tx ? rx : '↓ ' + rx + ' · ↑ ' + tx;
+  }
+  function entry(l, r) {
+    var st = state(l), lines = [];
+    var head = '<span class="w26 tbb-dname" title="' + esc(l.id) + '">' + esc(l.name || l.id) + '</span><span class="w72">' +
+      '<i class="fa fa-circle ' + st[0] + '"></i> ' + esc(st[1]) +
+      (l.present ? ' <span class="tbb-dsub">· ' + (r ? '↓ ' + esc(bits(r.rx)) + ' · ↑ ' + esc(bits(r.tx)) : 'measuring...') + '</span>' : '') + '</span>';
+    lines.push(head);
+    var net = esc(l.id) + ' → ' + esc(l.bridge) + (l.bridge_addrs.length ? ' · ' + esc(l.bridge_addrs.join(', ')) : '') +
+      (l.present && l.mtu ? ' · MTU ' + esc(l.mtu) : '');
+    lines.push(net);
+    if (l.peer) lines.push('to ' + esc(l.peer.name) + (speed(l.peer) ? ' · ' + esc(speed(l.peer)) : ''));
+    if (l.stats) {
+      var errs = l.stats.rx_errors + l.stats.tx_errors;
+      lines.push('<span title="' + esc(l.stats_reset ? 'counters reset ' + new Date(l.stats_reset * 1000).toLocaleString() : 'since the link last came up') + '">↓ ' +
+        esc(bytes(l.stats.rx_bytes)) + ' · ↑ ' + esc(bytes(l.stats.tx_bytes)) + ' · ' + esc(errs.toLocaleString()) + ' error' + (errs === 1 ? '' : 's') +
+        ' ' + esc(l.stats_reset ? 'since reset ' + ago(l.stats_reset) : 'since connected') + '</span>');
+    }
+    if (r && r.errUp > 0) lines.push('<span class="orange-text" title="frames lost on the way in; TCP resends them">+' + esc(r.errUp.toLocaleString()) + ' receive errors since the last update</span>');
+    if (l.trouble) lines.push('<span class="orange-text">' + esc(l.trouble) + '</span>');
+    return '<div class="tbb-dl">' + lines.map(function (x, i) {
+      return i ? '<span class="w26">&nbsp;</span><span class="w72 tbb-dsub">' + x + '</span>' : x;
+    }).join('<br>') + '</div>';
+  }
+  function draw(d) {
+    if (!d.links.length) {
+      total.textContent = 'no links';
+      body.innerHTML = 'No links set up. ' + (d.unset ? esc(d.unset) + ' Thunderbolt interface' + (d.unset === 1 ? ' is' : 's are') + ' connected: s' : 'S') +
+        'et up a link in Settings, Network Settings, Thunderbolt Bridge.';
+      return;
+    }
+    var rx = 0, tx = 0, measured = false;
+    body.innerHTML = d.links.map(function (l) {
+      var r = rates(l, d.now_ms);
+      if (r) { rx += r.rx; tx += r.tx; measured = true; }
+      return entry(l, r);
+    }).join('');
+    var up = d.links.filter(function (l) { return l.present; }).length;
+    total.innerHTML = '<i class="ups fa fa-angle-double-down"></i> ' + (measured ? esc(bits(rx)) : '---') +
+      ' &nbsp;<i class="ups fa fa-angle-double-up"></i> ' + (measured ? esc(bits(tx)) : '---') +
+      ' &nbsp;<span class="tbb-dsub">' + esc(up + ' of ' + d.links.length + ' connected') + '</span>';
+  }
+  function poll() {
+    timer = null;
+    if (document.hidden || busy) return;   // visibilitychange starts it again
+    busy = true;
+    fetch(URL_, { credentials: 'same-origin' }).then(function (r) { return r.json(); }).then(function (d) {
+      if (d.error) throw new Error(d.error);
+      if (d.refresh >= 1) every = d.refresh * 1000;
+      draw(d);
+    }).catch(function (e) {
+      body.innerHTML = '<span class="orange-text">Could not load: ' + esc(e.message) + '</span>';
+    }).then(function () { busy = false; if (!timer && !document.hidden) timer = setTimeout(poll, every); });
+  }
+  // Reset: the plugin saves the counters as a baseline (the kernel's can't be zeroed); a POST, with Unraid's token.
+  var resetBtn = document.getElementById('tbb-dash-reset');
+  if (resetBtn) resetBtn.addEventListener('click', function (ev) {
+    ev.preventDefault();
+    var go = function () {
+      var q = new URLSearchParams({ action: 'reset-counters', ALL: '1', csrf_token: window.csrf_token || '' });
+      fetch('/plugins/thunderbolt-bridge/include/exec.php', { method: 'POST', credentials: 'same-origin', body: q })
+        .then(function (r) { return r.json(); }).then(function (d) {
+          if (d.error) throw new Error(d.error);
+          prev = {}; if (timer) { clearTimeout(timer); timer = null; } poll();
+        }).catch(function (e) { body.insertAdjacentHTML('afterbegin', '<span class="orange-text">Could not reset: ' + esc(e.message) + '</span><br>'); });
+    };
+    var msg = 'Start the traffic and error counts of every connected link again from 0? They also start again by themselves whenever a link reconnects.';
+    if (window.swal) swal({ title: 'Reset counters?', text: msg, type: 'warning', showCancelButton: true, confirmButtonText: 'Reset', cancelButtonText: 'Cancel' }, function (ok) { if (ok) go(); });
+    else if (window.confirm(msg)) go();
+  });
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && !timer && !busy) { prev = {}; poll(); }   // rates after a pause would average over the pause
+  });
+  poll();
+})();
+</script>
+</tbody>
+EOT;
+?>

@@ -46,6 +46,11 @@
   can't be put back, on every change, or never) and how much log is kept.
 - Warns when another plugin that manages Thunderbolt links is installed.
 - Command line: thunderbolt-bridge apply [interface].
+- A Thunderbolt tile on the Dashboard: each link's state, traffic each way,
+  bridge, address and MTU, and the machine at the other end with its speed.
+  Its refresh is a setting.
+- Reset counters, on the Dashboard tile (every link) or a card's menu (one):
+  data and error counts start again from 0 until the link reconnects.
   </CHANGES>
 
   <FILE Name="/boot/config/plugins/&name;/&name;-&version;-noarch.txz" Min="7.0.0">

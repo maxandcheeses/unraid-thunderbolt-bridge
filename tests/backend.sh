@@ -70,6 +70,40 @@ expect "added by the plugin" "$(jq_ links.0.live.listen.ours <<< "$r")" "true"
 expect "in Interface Extra" "$(grep include_interfaces /boot/config/network-extra.cfg)" 'include_interfaces="br-tb0"'
 expect "a time for the traffic rates" "$(jq_ now_ms <<< "$r" | grep -cE '^[0-9]{13}$')" "1"
 
+echo "dash: what the Dashboard tile shows"
+r=$(req GET dash)
+expect "the link" "$(jq_ links.0.id <<< "$r")" "thunderbolt0"
+expect "connected" "$(jq_ links.0.present <<< "$r")" "true"
+expect "its bridge" "$(jq_ links.0.bridge <<< "$r")" "br-tb0"
+expect "the bridge address" "$(jq_ links.0.bridge_addrs <<< "$r")" '["10.255.0.1\/24"]'
+expect "counters" "$(jq_ links.0.stats.rx_errors <<< "$r")" "0"
+expect "nothing needs attention" "$(jq_ links.0.trouble <<< "$r")" ""
+expect "default refresh" "$(jq_ refresh <<< "$r")" "3"
+expect "no log in it" "$(jq_ log <<< "$r")" ""
+r=$(req POST save-settings DASH_REFRESH=10); expect "refresh saved" "$(jq_ ok <<< "$r")" "true"
+r=$(req GET dash); expect "new refresh" "$(jq_ refresh <<< "$r")" "10"
+r=$(req POST save-settings DASH_REFRESH=0); expect "0 s refused" "$(jq_ error <<< "$r")" "Invalid dashboard refresh '0': use 1 to 60 seconds"
+r=$(req POST save-settings DASH_REFRESH=3); expect "refresh back" "$(jq_ ok <<< "$r")" "true"
+
+echo "reset-counters: the page and the Dashboard count from 0 again; the kernel's counters stay"
+for _ in 1 2 3; do echo x 2>/dev/null > /dev/udp/10.255.0.99/9 || true; done; sleep 1   # ARP floods reach thunderbolt0
+raw=$(cat /sys/class/net/thunderbolt0/statistics/tx_bytes)
+expect "some traffic first" "$([ "$raw" -gt 0 ] && echo yes)" "yes"
+r=$(req GET reset-counters ID=thunderbolt0); expect "GET refused" "$(jq_ error <<< "$r")" "POST required"
+r=$(req POST reset-counters ID=thunderbolt0); expect "ok" "$(jq_ ok <<< "$r")" "true"; expect "which" "$(jq_ reset <<< "$r")" '["thunderbolt0"]'
+r=$(req GET status)
+since=$(jq_ links.0.live.stats.tx_bytes <<< "$r")   # 0, or the little traffic since (IPv6 chatter)
+expect "from 0" "$([ "$since" -lt "$raw" ] && echo yes)" "yes"
+expect "when" "$(jq_ links.0.live.stats_reset <<< "$r" | grep -cE '^[0-9]{10}$')" "1"
+expect "kernel counters untouched" "$([ "$(cat /sys/class/net/thunderbolt0/statistics/tx_bytes)" -ge "$raw" ] && echo yes)" "yes"
+r=$(req GET dash); expect "dash from 0 too" "$([ "$(jq_ links.0.stats.tx_bytes <<< "$r")" -lt "$raw" ] && echo yes)" "yes"
+r=$(req GET diagnostics); expect "diagnostics keep the kernel's counters" "$(jq_ text <<< "$r" | grep -c "tx_bytes=[0-9]* .*reset on the page")" "1"
+r=$(req POST reset-counters ALL=1); expect "all" "$(jq_ reset <<< "$r")" '["thunderbolt0"]'
+r=$(req POST reset-counters ID=nope); expect "unknown link" "$(jq_ error <<< "$r")" "No such link"
+ip link del thunderbolt0; ip link add thunderbolt0 type dummy   # a reconnect: a new interface, new counters
+r=$(req GET status); expect "a reconnect drops the reset" "$(jq_ links.0.live.stats_reset <<< "$r")" "0"
+r=$(req POST apply ID=thunderbolt0); expect "back in the bridge" "$(jq_ ok <<< "$r")" "true"
+
 echo "diagnostics: a report with each link, without its description or MAC addresses"
 r=$(req GET diagnostics); d=$(jq_ text <<< "$r");
 expect "starts with its title" "$(head -1 <<< "$d")" "=== Thunderbolt Bridge diagnostics ==="

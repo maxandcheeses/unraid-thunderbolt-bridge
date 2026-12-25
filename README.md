@@ -53,8 +53,24 @@ Under the folded **Settings** heading on the same page, each with its own Apply 
 |---|---|---|
 | New links | what Add link fills in: bridge, create the bridge, bridge address, the interface's own addresses, TSO, MTU. Links already set up keep their own settings. When another link on a different bridge already has the default address, Add link offers the same address one range up (`10.255.1.1/24`, ...) | as in the table above |
 | Notifications | Unraid notifications when a link can't be put back, on every change, or never | when a link can't be put back |
+| Dashboard | how often the Dashboard tile updates, 1 to 60 seconds | 3 seconds |
 
 Deleting a link only removes its settings. The interface and the bridge are left as they are.
+
+## Dashboard
+
+Unraid's own Interface tile lists only `eth`, `bond` and `wlan` interfaces, so the plugin adds a **Thunderbolt** tile
+to the Dashboard. It shows the traffic of all links together in its header, and for each link: its state
+(connected, not connected, paused, needs attention), the traffic each way, the Thunderbolt interface and its bridge,
+the bridge address and MTU, the machine at the other end with the trained speed, receive errors when they rise, and
+what needs attention, and the data and errors counted since the link came up. It updates every 3 seconds (Settings,
+Dashboard) while the browser tab is showing. Move it or hide it with the Dashboard's own controls; the cog opens
+Network Settings.
+
+**Reset counters** (the ↺ on the tile for every link, or a card's ⋮ menu for one) starts the data and error counts
+again from 0. The kernel's own counters can't be zeroed, so the plugin keeps a baseline in RAM and shows the
+difference: it lasts until the link reconnects (the driver then starts a new interface from 0 anyway) or the server
+restarts. Diagnostics always show the kernel's counters.
 
 ## Diagnostics
 

@@ -41,9 +41,10 @@ MODPROBE=${TBB_MODPROBE:-/boot/config/modprobe.d/thunderbolt_net.conf}
 SYSCPU=${TBB_SYSCPU:-/sys/devices/system/cpu} INTERRUPTS=${TBB_INTERRUPTS:-/proc/interrupts} PROCIRQ=${TBB_PROCIRQ:-/proc/irq}
 
 # The plugin's own settings. The defaults here and in include/common.php must match (tests/parity.sh).
-GKEYS=(DEF_BRIDGE DEF_CREATE DEF_ADDRESS DEF_FLUSH DEF_TSO DEF_MTU DEF_LISTEN DEF_DHCP DEF_RPS NOTIFY FLOW_CONTROL)
+GKEYS=(DEF_BRIDGE DEF_CREATE DEF_ADDRESS DEF_FLUSH DEF_TSO DEF_MTU DEF_LISTEN DEF_DHCP DEF_RPS NOTIFY FLOW_CONTROL DASH_REFRESH)
 declare -A GDEF=([DEF_BRIDGE]=br-tb0 [DEF_CREATE]=yes [DEF_ADDRESS]=10.255.0.1/24 [DEF_FLUSH]=yes [DEF_TSO]=off
-                 [DEF_MTU]='' [DEF_LISTEN]=yes [DEF_DHCP]=off [DEF_RPS]='' [NOTIFY]=errors [FLOW_CONTROL]=leave)
+                 [DEF_MTU]='' [DEF_LISTEN]=yes [DEF_DHCP]=off [DEF_RPS]='' [NOTIFY]=errors [FLOW_CONTROL]=leave
+                 [DASH_REFRESH]=3)
 # One link. Keys a link file leaves out come from the DEF_* settings above.
 KEYS=(NAME ENABLED BRIDGE CREATE ADDRESS FLUSH TSO MTU LISTEN DHCP DHCP_START DHCP_END RPS)
 declare -A DEF=([NAME]='' [ENABLED]=yes [BRIDGE]='' [CREATE]='' [ADDRESS]='' [FLUSH]='' [TSO]='' [MTU]='' [LISTEN]=''
@@ -76,6 +77,7 @@ valid_rps() {
 }
 valid_flow() { [[ $1 == on || $1 == off || $1 == leave ]]; }
 valid_notify() { [[ $1 == no || $1 == errors || $1 == all ]]; }
+valid_refresh() { [[ $1 =~ ^[0-9]{1,2}$ ]] && ((10#$1 >= 1 && 10#$1 <= 60)); }   # seconds, for the Dashboard tile
 
 # Prints what is wrong with the loaded plugin settings (G). Same wording as settings_problem() in PHP.
 gproblem() {
@@ -90,6 +92,7 @@ gproblem() {
   valid_dhcp "${G[DEF_DHCP]}" || { echo 'Invalid default DHCP value'; return; }
   valid_notify "${G[NOTIFY]}" || { echo 'Invalid notifications value'; return; }
   valid_flow "${G[FLOW_CONTROL]}" || { echo 'Invalid flow control value'; return; }
+  valid_refresh "${G[DASH_REFRESH]}" || { echo "Invalid dashboard refresh '${G[DASH_REFRESH]}': use 1 to 60 seconds"; return; }
 }
 
 # Prints what is wrong with the loaded settings (C), nothing if they are fine. Same wording as link_problem() in PHP.

@@ -63,7 +63,9 @@ function diagnostics_text() {
             $add("  state={$live['operstate']} master=" . ($live['master'] ?: '-') . " mtu={$live['mtu']} tso=$tso rps_cpus=" . ($live['rps'] ?: 'off')
                 . ' own_addrs=' . ($live['stray_addrs'] ? implode(',', $live['stray_addrs']) : '-')
                 . ($p ? "  other end: rx {$p['speed']} x {$p['lanes']} lanes, tx {$p['tx_speed']} x {$p['tx_lanes']} lanes, security={$p['security']}" : '  other end: ?'));
-            $add('  counters: ' . implode(' ', array_map(function ($k, $v) { return "$k=$v"; }, array_keys($live['stats']), $live['stats'])));
+            $raw = if_stats($id);   // the kernel's own counters, whatever was reset on the page
+            $add('  counters: ' . implode(' ', array_map(function ($k, $v) { return "$k=$v"; }, array_keys($raw), $raw))
+                . ($live['stats_reset'] ? ' (since the link came up; reset on the page at ' . date('c', $live['stats_reset']) . ')' : ''));
         }
         $add("  bridge {$c['BRIDGE']}: " . ($live['bridge_exists'] ? 'exists, addrs=' . ($live['bridge_addrs'] ? implode(',', $live['bridge_addrs']) : '-')
                 . ' mtu=' . sys_read(SYSNET . "/{$c['BRIDGE']}/mtu") . ' members=' . implode(',', array_map('basename', glob(SYSNET . "/{$c['BRIDGE']}/brif/*") ?: []))

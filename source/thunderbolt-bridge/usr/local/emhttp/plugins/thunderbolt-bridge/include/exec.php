@@ -8,8 +8,12 @@
  *   POST action=delete-link   ID. Removes the link's settings; the link itself is left as it is. A bridge only
  *                             this link had Unraid's services listen on comes out of Interface Extra; its DHCP stops
  *   POST action=apply         ID: apply one link now
+ *   POST action=reset-counters ID, or ALL=1: start the traffic and error counters of a connected link (or of every
+ *                             connected link) again from 0; replies {ok, reset: [interfaces]}. Kept in RAM
  *   POST action=save-settings any subset of DEFAULTS' keys (the plugin's own settings); each validated
  *   POST action=clear-log
+ *   GET  action=dash          the Dashboard tile: per link its name, state, interface and bridge facts, the other
+ *                             end, counters and what needs attention; the refresh setting; now_ms for the rates
  *   GET  action=diagnostics   {text}: the plain-text report for a support post (include/diagnostics.php)
  * Replies: {...} on success, {"error": "a sentence for people"} with a 4xx/5xx status on failure.
  * POSTs need csrf_token: Unraid's local_prepend.php checks it before this file runs. */
@@ -20,7 +24,7 @@ const LOG_TAIL = 200;
 
 $action = $_REQUEST['action'] ?? '';
 $post = $_SERVER['REQUEST_METHOD'] === 'POST';
-if (in_array($action, ['save-link', 'delete-link', 'apply', 'save-settings', 'clear-log'], true) && !$post) fail('POST required', 405);
+if (in_array($action, ['save-link', 'delete-link', 'apply', 'reset-counters', 'save-settings', 'clear-log'], true) && !$post) fail('POST required', 405);
 
 function existing_id() {
     $id = (string)($_POST['ID'] ?? '');
@@ -89,6 +93,7 @@ case 'delete-link':
     $id = existing_id();
     @unlink(LINK_DIR . "/$id.cfg");
     @unlink(RUN_DIR . "/$id.state");
+    @unlink(counters_file($id));
     script(['sync']);   // a bridge only this link had in Interface Extra comes out of it; its DHCP stops
     echo json_encode(['ok' => true]);
     break;
@@ -103,6 +108,13 @@ case 'apply':
     echo json_encode(['ok' => true]);
     break;
 
+case 'reset-counters':
+    $ids = ($_POST['ALL'] ?? '') === '1' ? link_ids() : [existing_id()];
+    $done = array_values(array_filter($ids, 'reset_counters'));
+    if (!$done && ($_POST['ALL'] ?? '') !== '1') fail("{$ids[0]} is not connected, so it has no counters to reset");
+    echo json_encode(['ok' => true, 'reset' => $done]);
+    break;
+
 case 'save-settings':
     $g = read_conf(CFG_FILE, DEFAULTS);
     foreach (DEFAULTS as $k => $_) if (isset($_POST[$k])) $g[$k] = trim((string)$_POST[$k]);
@@ -110,6 +122,28 @@ case 'save-settings':
     write_conf(CFG_FILE, $g, DEFAULTS);
     if (isset($_POST['FLOW_CONTROL']) && !($r = script(['flow-sync']))['ok']) fail($r['output'] ?: 'Could not write ' . MODPROBE_FILE, 500);
     echo json_encode(['ok' => true]);
+    break;
+
+case 'dash':
+    // What the Dashboard tile shows, polled every DASH_REFRESH seconds: no log, no settings, no defaults.
+    $links = array_map(function ($id) {
+        $c = read_link($id);
+        $live = link_live($id, $c);
+        $problem = link_problem($id, $c);
+        return [
+            'id' => $id, 'name' => $c['NAME'], 'enabled' => $c['ENABLED'] === 'yes', 'bridge' => $c['BRIDGE'],
+            'present' => $live['present'], 'operstate' => $live['operstate'], 'mtu' => $live['mtu'],
+            'master' => $live['master'], 'bridge_addrs' => $live['bridge_addrs'], 'peer' => $live['peer'],
+            'stats' => $live['stats'], 'stats_reset' => $live['stats_reset'],
+            'trouble' => $problem !== '' ? $problem : link_trouble($id, $c, $live),
+        ];
+    }, link_ids());
+    echo json_encode([
+        'links' => $links,
+        'unset' => count(array_diff(tb_interfaces(), link_ids())),
+        'refresh' => (int)read_settings()['DASH_REFRESH'],
+        'now_ms' => (int)round(microtime(true) * 1000),
+    ]);
     break;
 
 case 'diagnostics':

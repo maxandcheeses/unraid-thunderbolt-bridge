@@ -28,6 +28,7 @@ const DEFAULTS = [
     'DEF_RPS'     => '',
     'NOTIFY'      => 'errors',   // no | errors | all: Unraid notifications
     'FLOW_CONTROL' => 'leave',   // on | off | leave: the driver's e2e option, from the next boot
+    'DASH_REFRESH' => '3',       // seconds between updates of the Dashboard tile, 1 to 60
 ];
 
 /* One file per link. The ID is the Thunderbolt interface's name (thunderbolt0) and never changes. Keys a link file
@@ -112,6 +113,7 @@ function mask_cpus($mask) {
     }
     return implode(',', $out);
 }
+function valid_refresh($s) { return is_string($s) && preg_match('/^[0-9]{1,2}$/D', $s) && (int)$s >= 1 && (int)$s <= 60; }
 function valid_dhcp($s) { return in_array($s, ['off', 'server', 'client'], true); }
 function valid_name($s) {
     return is_string($s) && strlen($s) <= 80 && $s === trim($s, " \t") && !preg_match('/[\x00-\x1f\x7f"\\\\`$]/', $s);
@@ -135,6 +137,7 @@ function settings_problem($g) {
     if (!valid_rps($g['DEF_RPS'])) return "Invalid default RPS value '{$g['DEF_RPS']}': leave it empty, use auto, or a CPU list such as 2,3 or 2-5";
     if (!in_array($g['NOTIFY'], ['no', 'errors', 'all'], true)) return 'Invalid notifications value';
     if (!valid_flow($g['FLOW_CONTROL'])) return 'Invalid flow control value';
+    if (!valid_refresh($g['DASH_REFRESH'])) return "Invalid dashboard refresh '{$g['DASH_REFRESH']}': use 1 to 60 seconds";
     return '';
 }
 
@@ -330,6 +333,34 @@ function if_stats($if) {
     return $out;
 }
 
+/* Reset counters. The kernel's can't be zeroed, so a reset saves them as a baseline (RUN_DIR/<if>.counters, in RAM)
+ * and the page and the Dashboard show the difference. The baseline belongs to one interface: the driver makes a new
+ * one (new ifindex, counters from 0) every time the link comes up, and then the baseline no longer applies. */
+function counters_file($if) { return RUN_DIR . "/$if.counters"; }
+function counters_baseline($if) {
+    $keys = array_fill_keys(array_merge(['IFINDEX', 'TIME'], STAT_KEYS), '');
+    $b = read_conf(counters_file($if), array_change_key_case($keys, CASE_UPPER));
+    if ($b['IFINDEX'] === '' || $b['IFINDEX'] !== sys_read(SYSNET . "/$if/ifindex")) return null;
+    return $b;
+}
+/* The counters since the last reset, or since the link came up: [stats, the reset's Unix time or 0]. */
+function if_stats_since($if) {
+    $s = if_stats($if);
+    $b = counters_baseline($if);
+    if ($b === null) return [$s, 0];
+    foreach (STAT_KEYS as $k) if ($s[$k] < (int)$b[strtoupper($k)]) return [$s, 0];   // a counter went back: not this baseline
+    foreach (STAT_KEYS as $k) $s[$k] -= (int)$b[strtoupper($k)];
+    return [$s, (int)$b['TIME']];
+}
+function reset_counters($if) {
+    if (!if_exists($if)) return false;
+    $c = ['IFINDEX' => sys_read(SYSNET . "/$if/ifindex"), 'TIME' => (string)time()];
+    foreach (if_stats($if) as $k => $v) $c[strtoupper($k)] = (string)$v;
+    @mkdir(RUN_DIR, 0755, true);
+    write_conf(counters_file($if), $c, array_fill_keys(array_keys($c), ''));
+    return true;
+}
+
 /* Whether Unraid's services listen on a bridge: in Interface Extra's include list, its exclude list, and whether
  * this plugin added it there. */
 function extra_words($key) {
@@ -348,6 +379,7 @@ function listen_state($br) {
 function link_live($if, $c) {
     $present = if_exists($if);
     $br = $c['BRIDGE'];
+    $since = $present ? if_stats_since($if) : [null, 0];
     return [
         'present'     => $present,
         'operstate'   => $present ? sys_read(SYSNET . "/$if/operstate") : '',
@@ -359,7 +391,8 @@ function link_live($if, $c) {
         'peer'        => $present ? tb_peer($if) : null,
         'bridge_exists' => if_exists($br) && if_is_bridge($br),
         'bridge_addrs'  => if_exists($br) ? ipv4_addrs($br) : [],
-        'stats'       => $present ? if_stats($if) : null,
+        'stats'       => $since[0],   // since the last reset, or since the link came up
+        'stats_reset' => $since[1],   // the reset's Unix time; 0 = no reset since it came up
         'listen'      => listen_state($br),
         'dhcp'        => valid_if($br) ? dhcp_live($br, $c) : ['mode' => '', 'running' => false],
         'last'        => read_conf(RUN_DIR . "/$if.state", STATE_KEYS),

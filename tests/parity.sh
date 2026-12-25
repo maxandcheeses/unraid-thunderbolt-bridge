@@ -47,7 +47,7 @@ settings_case() {   # settings_case KEY=VALUE
   if [ "$e" = "$p" ]; then pass=$((pass + 1)); else echo "  FAIL: settings message for $1: engine '$e', PHP '$p'"; failed=$((failed + 1)); fi
 }
 mkdir -p "$TBB_CFG_DIR/links"
-for kv in DEF_BRIDGE=br-tb0 'DEF_BRIDGE=a b' DEF_CREATE=maybe DEF_ADDRESS=1.2.3.4 DEF_FLUSH=1 DEF_TSO=auto DEF_MTU=10 DEF_LISTEN=maybe DEF_DHCP=on FLOW_CONTROL=maybe NOTIFY=some; do
+for kv in DEF_BRIDGE=br-tb0 'DEF_BRIDGE=a b' DEF_CREATE=maybe DEF_ADDRESS=1.2.3.4 DEF_FLUSH=1 DEF_TSO=auto DEF_MTU=10 DEF_LISTEN=maybe DEF_DHCP=on FLOW_CONTROL=maybe NOTIFY=some DASH_REFRESH=0 DASH_REFRESH=61 DASH_REFRESH=5 DASH_REFRESH=05 DASH_REFRESH=abc DASH_REFRESH= 'DASH_REFRESH=3 '; do
   settings_case "$kv"
 done
 rm -f "$TBB_CFG_DIR/thunderbolt-bridge.cfg"

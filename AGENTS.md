@@ -12,6 +12,8 @@ build.sh                     packages source/thunderbolt-bridge/ into thunderbol
 source/thunderbolt-bridge/usr/local/emhttp/plugins/thunderbolt-bridge/
   ThunderboltBridge.page     a tab of Settings -> Network Settings (Menu="NetworkSettings", no rank: last tab); that page holds
                              every tab at once, so keep everything scoped and poll only while the tab is showing
+  ThunderboltBridgeDashboard.page  the Dashboard tile (Menu="Dashboard:0", $mytiles); polls exec.php?action=dash
+                             every DASH_REFRESH seconds while the browser tab shows. A nowdoc: no PHP inside it
   include/common.php         paths, defaults, config reader/writer, validators, live facts from sysfs
   include/exec.php           JSON backend for the page
   scripts/thunderbolt-bridge the engine (bash): apply, hotplug (udev), boot (.plg), remove-udev, check
